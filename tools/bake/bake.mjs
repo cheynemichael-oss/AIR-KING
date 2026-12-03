@@ -9,7 +9,7 @@
 //  - AWS Open Data "Terrain Tiles" (terrarium encoding) -> elevation (SRTM/NED/GMTED/ETOPO1 etc.)
 //  - USGS The National Map orthoimagery (public domain) -> ground imagery
 //
-// Output: public/data/<ICAO>/{airport.json, terrain_<patch>.bin, ortho_<patch>.jpg, water_<patch>.png}
+// Output: public/data/<ICAO>/{osm.json, terrain.json, height_<patch>.json, ortho_<patch>.jpg, water_<patch>.png}
 
 import fs from 'node:fs/promises';
 import fss from 'node:fs';
@@ -989,7 +989,8 @@ async function bakeTerrain(ap, osmData) {
     const q = new Uint16Array(G * G);
     const range = Math.max(1e-3, hMax - hMin);
     for (let k = 0; k < G * G; k++) q[k] = Math.round(((heights[k] - hMin) / range) * 65535);
-    await fs.writeFile(path.join(dir, `terrain_${P.name}.bin`), Buffer.from(q.buffer));
+    // base64 in JSON: served everywhere a static site or artifact host serves JSON
+    await fs.writeFile(path.join(dir, `height_${P.name}.json`), JSON.stringify({ size: G, b64: Buffer.from(q.buffer).toString('base64') }));
 
     await sharp(Buffer.from(wmask), { raw: { width: WS, height: WS, channels: 1 } })
       .blur(0.6)

@@ -9,10 +9,15 @@ type Progress = (frac: number, label: string) => void;
 
 const base = () => new URL('./data/', document.baseURI).toString();
 
-async function fetchBuf(url: string): Promise<ArrayBuffer> {
+/** Heightmaps ship as base64 inside JSON (16-bit samples, little-endian). */
+async function fetchHeights(url: string): Promise<Uint16Array> {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`Failed to load ${url} (${r.status})`);
-  return r.arrayBuffer();
+  const { b64 } = (await r.json()) as { b64: string };
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Uint16Array(bytes.buffer);
 }
 
 async function loadImage(url: string, maxSize: number): Promise<ImageBitmap | HTMLImageElement> {
@@ -53,12 +58,11 @@ export async function loadAirport(icao: string, maxTexture: number, progress: Pr
   };
   await Promise.all(
     terr.patches.map(async (m) => {
-      const [hbuf, ortho, water] = await Promise.all([
-        fetchBuf(`${root}terrain_${m.name}.bin`).then((b) => (step(), b)),
+      const [q, ortho, water] = await Promise.all([
+        fetchHeights(`${root}height_${m.name}.json`).then((b) => (step(), b)),
         loadImage(`${root}ortho_${m.name}.jpg`, maxTexture).then((b) => (step(), b)),
         loadImage(`${root}water_${m.name}.png`, 1024).then((b) => (step(), b)),
       ]);
-      const q = new Uint16Array(hbuf);
       const heights = new Float32Array(q.length);
       const range = m.hMax - m.hMin;
       for (let k = 0; k < q.length; k++) heights[k] = m.hMin + (q[k] / 65535) * range;
