@@ -1,0 +1,245 @@
+import * as THREE from 'three';
+import { clamp, wrapPi } from '../core/math';
+
+export type LookMode = 'free' | 'console' | 'focus';
+
+export interface LookCallbacks {
+  onTap(x: number, y: number): void;
+  onModeChange(mode: LookMode): void;
+}
+
+/**
+ * First-person look controller for the tower cab.
+ *  - swipe anywhere to look around (with inertia)
+ *  - looking down at the console eases the view onto the terminal
+ *  - a tap on a display "leans in" to it (focus mode); swipe to back out
+ * Everything else is a tap, forwarded to the game for picking.
+ */
+export class LookController {
+  yaw = 0; // world heading of view (0 = north)
+  pitch = -0.08;
+  baseFov = 62;
+  zoom = 1; // binocular magnification
+  mode: LookMode = 'free';
+
+  readonly eye = new THREE.Vector3();
+  readonly position = new THREE.Vector3();
+  readonly quaternion = new THREE.Quaternion();
+  fov = 62;
+
+  private vYaw = 0;
+  private vPitch = 0;
+  private dragging = false;
+  private pointerId = -1;
+  private startX = 0;
+  private startY = 0;
+  private lastX = 0;
+  private lastY = 0;
+  private lastT = 0;
+  private moved = 0;
+  private downT = 0;
+
+  private consolePose = { pos: new THREE.Vector3(), quat: new THREE.Quaternion(), fov: 58 };
+  private focusPose: { pos: THREE.Vector3; quat: THREE.Quaternion; fov: number } | null = null;
+  private turnTo: { yaw: number; pitch: number } | null = null;
+  consoleYaw = 0;
+  private consoleCooldown = 0;
+
+  constructor(private el: HTMLElement, private cb: LookCallbacks) {
+    el.addEventListener('pointerdown', this.onDown);
+    window.addEventListener('pointermove', this.onMove);
+    window.addEventListener('pointerup', this.onUp);
+    window.addEventListener('pointercancel', this.onUp);
+    el.addEventListener('wheel', this.onWheel, { passive: true });
+    el.style.touchAction = 'none';
+  }
+
+  dispose() {
+    this.el.removeEventListener('pointerdown', this.onDown);
+    window.removeEventListener('pointermove', this.onMove);
+    window.removeEventListener('pointerup', this.onUp);
+    window.removeEventListener('pointercancel', this.onUp);
+    this.el.removeEventListener('wheel', this.onWheel);
+  }
+
+  /** Configure the console pose (world space) */
+  setConsolePose(pos: THREE.Vector3, lookAt: THREE.Vector3, fov: number) {
+    this.consolePose.pos.copy(pos);
+    const m = new THREE.Matrix4().lookAt(pos, lookAt, new THREE.Vector3(0, 1, 0));
+    this.consolePose.quat.setFromRotationMatrix(m);
+    this.consolePose.fov = fov;
+  }
+
+  /** Lean in to a display. */
+  focusOn(center: THREE.Vector3, normal: THREE.Vector3, quat: THREE.Quaternion, w: number, h: number) {
+    const fov = 46;
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const vt = Math.tan(((fov / 2) * Math.PI) / 180);
+    const dH = h / 2 / vt / 0.94;
+    const dW = w / 2 / (vt * aspect) / 0.94;
+    const d = Math.max(dH, dW);
+    this.focusPose = { pos: center.clone().addScaledVector(normal, d), quat: quat.clone(), fov };
+    this.setMode('focus');
+  }
+
+  exitFocus() {
+    if (this.mode === 'focus') this.setMode('console');
+  }
+
+  exitConsole() {
+    this.focusPose = null;
+    this.pitch = -0.15;
+    this.consoleCooldown = 0.6;
+    this.setMode('free');
+  }
+
+  enterConsole() {
+    this.yaw = this.consoleYaw;
+    this.pitch = -0.75;
+    this.setMode('console');
+  }
+
+  /** Smoothly turn the free-look view toward a world point. */
+  lookAtPoint(p: THREE.Vector3) {
+    if (this.mode !== 'free') this.exitConsole();
+    const dx = p.x - this.eye.x;
+    const dz = p.z - this.eye.z;
+    const dy = p.y - this.eye.y;
+    const yaw = Math.atan2(dx, -dz);
+    const pitch = Math.atan2(dy, Math.hypot(dx, dz));
+    this.turnTo = { yaw, pitch: clamp(pitch, -1.2, 0.6) };
+  }
+
+  setZoom(z: number) {
+    this.zoom = z;
+  }
+
+  private setMode(m: LookMode) {
+    if (m === this.mode) return;
+    this.mode = m;
+    this.transition = true;
+    this.cb.onModeChange(m);
+  }
+
+  private onWheel = (e: WheelEvent) => {
+    if (this.mode !== 'free') return;
+    this.zoom = clamp(this.zoom * (e.deltaY > 0 ? 0.9 : 1.1), 1, 8);
+  };
+
+  private onDown = (e: PointerEvent) => {
+    if (this.pointerId !== -1) return;
+    this.pointerId = e.pointerId;
+    this.dragging = true;
+    this.startX = this.lastX = e.clientX;
+    this.startY = this.lastY = e.clientY;
+    this.lastT = this.downT = performance.now();
+    this.moved = 0;
+    this.vYaw = this.vPitch = 0;
+    this.turnTo = null;
+  };
+
+  private onMove = (e: PointerEvent) => {
+    if (!this.dragging || e.pointerId !== this.pointerId) return;
+    const dx = e.clientX - this.lastX;
+    const dy = e.clientY - this.lastY;
+    this.moved += Math.abs(dx) + Math.abs(dy);
+    const now = performance.now();
+    const dt = Math.max(1, now - this.lastT) / 1000;
+    this.lastX = e.clientX;
+    this.lastY = e.clientY;
+    this.lastT = now;
+    if (this.moved < 8) return;
+    const h = Math.max(1, window.innerHeight);
+    const k = ((this.fov * Math.PI) / 180) / h; // radians per pixel
+    if (this.mode === 'focus') {
+      if (this.moved > 40) this.exitFocus();
+      return;
+    }
+    if (this.mode === 'console') {
+      // dragging upward (finger moving down) leaves the console
+      if (e.clientY - this.startY > 50) this.exitConsole();
+      else if (Math.abs(e.clientX - this.startX) > 120) this.exitConsole();
+      return;
+    }
+    const sens = 1.0;
+    this.yaw -= dx * k * sens;
+    this.pitch = clamp(this.pitch + dy * k * sens, -1.35, 0.75);
+    this.vYaw = (-dx * k * sens) / dt;
+    this.vPitch = (dy * k * sens) / dt;
+  };
+
+  private onUp = (e: PointerEvent) => {
+    if (e.pointerId !== this.pointerId) return;
+    this.pointerId = -1;
+    this.dragging = false;
+    const dt = performance.now() - this.downT;
+    if (this.moved < 10 && dt < 600) {
+      this.cb.onTap(e.clientX, e.clientY);
+      this.vYaw = this.vPitch = 0;
+    } else if (performance.now() - this.lastT > 80) {
+      this.vYaw = this.vPitch = 0;
+    }
+  };
+
+  update(dt: number) {
+    // inertia
+    if (!this.dragging && this.mode === 'free') {
+      this.yaw += this.vYaw * dt;
+      this.pitch = clamp(this.pitch + this.vPitch * dt, -1.35, 0.75);
+      const damp = Math.exp(-dt * 5.5);
+      this.vYaw *= damp;
+      this.vPitch *= damp;
+    }
+    if (this.turnTo && this.mode === 'free' && !this.dragging) {
+      const dy = wrapPi(this.turnTo.yaw - this.yaw);
+      const dp = this.turnTo.pitch - this.pitch;
+      const k = 1 - Math.exp(-dt * 4);
+      this.yaw += dy * k;
+      this.pitch += dp * k;
+      if (Math.abs(dy) < 0.002 && Math.abs(dp) < 0.002) this.turnTo = null;
+    }
+    this.consoleCooldown = Math.max(0, this.consoleCooldown - dt);
+    // auto-enter console when looking down toward it
+    if (this.mode === 'free' && this.consoleCooldown <= 0 && this.pitch < -0.68 && Math.abs(wrapPi(this.yaw - this.consoleYaw)) < 0.95) {
+      this.setMode('console');
+      this.vYaw = this.vPitch = 0;
+    }
+
+    // goal pose for the current mode
+    const freeQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(this.pitch, -this.yaw, 0, 'YXZ'));
+    const freeFov = this.baseFov / this.zoom;
+    let gPos: THREE.Vector3 = this.eye;
+    let gQuat = freeQ;
+    let gFov = freeFov;
+    if (this.mode === 'console') {
+      gPos = this.consolePose.pos;
+      gQuat = this.consolePose.quat;
+      gFov = this.consolePose.fov;
+    } else if (this.mode === 'focus' && this.focusPose) {
+      gPos = this.focusPose.pos;
+      gQuat = this.focusPose.quat;
+      gFov = this.focusPose.fov;
+    }
+    if (this.transition) {
+      const rate = 1 - Math.exp(-dt * 6.5);
+      this.position.lerp(gPos, rate);
+      this.quaternion.slerp(gQuat, rate);
+      this.fov += (gFov - this.fov) * rate;
+      if (this.position.distanceTo(gPos) < 0.002 && this.quaternion.angleTo(gQuat) < 0.002 && Math.abs(gFov - this.fov) < 0.05) {
+        this.transition = false;
+      }
+    } else {
+      this.position.copy(gPos);
+      this.quaternion.copy(gQuat);
+      this.fov = gFov;
+    }
+  }
+
+  private transition = true;
+
+  /** Current horizontal view heading even in console/focus modes. */
+  get viewYaw() {
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quaternion);
+    return Math.atan2(fwd.x, -fwd.z);
+  }
+}

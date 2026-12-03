@@ -1,0 +1,24 @@
+{
+  "name": "air-king",
+  "private": true,
+  "version": "0.1.0",
+  "description": "AIR KING - first-person air traffic control tower game at real-world airports",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "build:artifact": "vite build --mode artifact",
+    "preview": "vite preview --host",
+    "typecheck": "tsc --noEmit",
+    "bake": "node tools/bake/bake.mjs"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.187.0",
+    "sharp": "^0.34.0",
+    "typescript": "5.9.3",
+    "vite": "8.4.1"
+  }
+}

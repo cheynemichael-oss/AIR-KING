@@ -1,0 +1,1 @@
+{"patches":[{"name":"inner","half":4000,"grid":257,"hMin":0,"hMax":189.257,"img":4096,"water":1024},{"name":"near","half":16000,"grid":257,"hMin":0,"hMax":2051.977,"img":2048,"water":1024},{"name":"mid","half":80000,"grid":321,"hMin":0,"hMax":4161.492,"img":2048,"water":1024},{"name":"far","half":300000,"grid":241,"hMin":0,"hMax":4042.583,"img":1024,"water":512}]}
