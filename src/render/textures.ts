@@ -153,7 +153,7 @@ export function facadeTextures(kind: 'office' | 'glass' | 'residential' | 'indus
         grd.addColorStop(1, shade(win, 1.35));
         g.fillStyle = grd;
         g.fillRect(x0, y0, w, h);
-        const lit = hash2(i + seed * 31, f + seed * 17) > 0.55;
+        const lit = hash2(i + seed * 31, f + seed * 17) > 0.68;
         if (lit) {
           ge.fillStyle = hash2(i, f + 99) > 0.5 ? '#ffd9a0' : '#fff1d0';
           ge.globalAlpha = 0.5 + hash2(i + 5, f) * 0.5;

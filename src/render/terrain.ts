@@ -113,16 +113,26 @@ const terrainFrag = /* glsl */ `
     float slopeL = max(dot(N, uSunDir), 0.0) + 0.3;
     float shade = clamp(slopeL / flatL, 0.35, 1.7);
     float dayK = clamp(uSunDir.y * 4.0 + 0.2, 0.0, 1.0);
-    vec3 land = albedo * (mix(1.0, shade, 0.65) * uSunColor * 1.55 * dayK + uAmbient * 0.55);
+    // the photo already contains midday light: re-light it at roughly unit gain
+    vec3 land = albedo * (mix(1.0, shade, 0.65) * uSunColor * 0.92 * dayK + uAmbient * 0.3);
 
-    // night: sparse warm city lights where the imagery looks built-up
+    // night: small warm points of light where the imagery looks built-up,
+    // filtered to their average once a cell is smaller than a pixel
     float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
     float sat = max(max(albedo.r, albedo.g), albedo.b) - min(min(albedo.r, albedo.g), albedo.b);
-    float urban = smoothstep(0.14, 0.32, luma) * (1.0 - smoothstep(0.06, 0.16, sat)) * (1.0 - wm);
-    vec2 cell = floor(vWorld.xz / 22.0);
-    float sparkle = step(0.86, hash12(cell)) * (0.6 + 0.4 * hash12(cell + 3.1));
-    vec3 cityLight = vec3(1.0, 0.72, 0.42) * urban * sparkle * 2.4 * uNight * (1.0 - smoothstep(4000.0, 60000.0, dist) * 0.6);
-    land += cityLight;
+    float urban = smoothstep(0.12, 0.3, luma) * (1.0 - smoothstep(0.06, 0.16, sat)) * (1.0 - wm);
+    if (uNight > 0.01 && urban > 0.0) {
+      vec2 cp = vWorld.xz / 11.0;
+      vec2 cell = floor(cp);
+      vec2 o = fract(cp) - 0.5 - (vec2(hash12(cell + 1.7), hash12(cell + 5.3)) - 0.5) * 0.6;
+      float on = step(0.8, hash12(cell)) * (0.5 + 0.5 * hash12(cell + 3.1));
+      float dotk = exp(-dot(o, o) * 70.0) * on;
+      float avg = 0.2 * 0.75 * 0.045;
+      float fw = length(fwidth(cp));
+      float lightK = mix(dotk, avg, smoothstep(0.25, 0.9, fw));
+      float farK = smoothstep(700.0, 2500.0, dist);
+      land += vec3(1.0, 0.74, 0.46) * urban * lightK * 9.0 * uNight * farK;
+    }
 
     // water
     vec3 col = land;
