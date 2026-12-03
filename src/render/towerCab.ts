@@ -47,6 +47,8 @@ export class TowerCab {
     uReflect: { value: new THREE.Color(0.06, 0.065, 0.07) },
   };
   private shadeMeshes: THREE.Mesh[] = [];
+  /** per-pane sunshade state: face normal, distance from the AIR KING's eye to the glass, current drop */
+  private shades: { mesh: THREE.Mesh; bar: THREE.Mesh; nx: number; nz: number; i: number; drop: number; want: number; idle: number }[] = [];
   readonly lightGun: THREE.Group;
   readonly binoculars: THREE.Group;
   readonly coffeeSpot: THREE.Vector3;
@@ -62,6 +64,7 @@ export class TowerCab {
     this.playerSpot = new THREE.Vector3(0, 0, -(a - CONSOLE_D - 0.38));
 
     const matFrame = new THREE.MeshStandardMaterial({ color: 0x1f2328, roughness: 0.5, metalness: 0.6 });
+    const matHem = new THREE.MeshStandardMaterial({ color: 0x2a2e33, roughness: 0.8 });
     const matFloor = new THREE.MeshStandardMaterial({ map: carpetTexture(), roughness: 0.95 });
     (matFloor.map as THREE.Texture).repeat.set(6, 6);
     const ceilTex = ceilingTexture();
@@ -269,30 +272,29 @@ export class TowerCab {
       roller.rotateY(-th);
       roller.translate((c0t.x + c1t.x) / 2 - nx * 0.12, GLASS_TOP - 0.05, (c0t.y + c1t.y) / 2 - nz * 0.12);
       frameGeos.push(roller);
-      const drop = i === 0 ? 0.12 : [0.35, 0.55, 0.2, 0.0, 0.6, 0.25, 0.45, 0.3][i % 8];
-      if (drop > 0.01) {
-        const sh = (GLASS_TOP - SILL) * drop;
-        const shadeGeo = new THREE.PlaneGeometry(headLen * 0.94, sh);
-        const shadeMat = new THREE.MeshStandardMaterial({
-          color: 0x14181c,
-          transparent: true,
-          opacity: 0.62,
-          roughness: 0.9,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        });
-        const shade = new THREE.Mesh(shadeGeo, shadeMat);
-        const frac = 1 - drop / 2; // centre height fraction
-        const yC = SILL + (GLASS_TOP - SILL) * frac;
-        const pushOut = Math.tan(SLANT) * (yC - SILL) - 0.13;
-        shade.position.set(((c0.x + c1.x) / 2) + nx * (pushOut + 0.0), yC, ((c0.y + c1.y) / 2) + nz * pushOut);
-        shade.rotation.order = 'YXZ';
-        shade.rotation.y = -th;
-        shade.rotation.x = -SLANT;
-        shade.renderOrder = 2;
-        this.group.add(shade);
-        this.shadeMeshes.push(shade);
-      }
+      // the shade itself: unit height, lowered by setSun()
+      const shadeMat = new THREE.MeshStandardMaterial({
+        color: 0x14181c,
+        transparent: true,
+        opacity: 0.66,
+        roughness: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const shade = new THREE.Mesh(new THREE.PlaneGeometry(headLen * 0.94, 1), shadeMat);
+      shade.rotation.order = 'YXZ';
+      shade.rotation.y = -th;
+      shade.rotation.x = -SLANT;
+      shade.renderOrder = 2;
+      this.group.add(shade);
+      this.shadeMeshes.push(shade);
+      const idle = i === 0 ? 0.1 : [0.3, 0.45, 0.18, 0.08, 0.5, 0.22, 0.4, 0.28][i % 8];
+      // hem bar along the bottom edge
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(headLen * 0.94, 0.014, 0.018), matHem);
+      bar.rotation.copy(shade.rotation);
+      this.group.add(bar);
+      this.shades.push({ mesh: shade, bar, nx, nz, i, drop: idle, want: idle, idle });
+      this.placeShade(this.shades[this.shades.length - 1]);
     }
     const frames = new THREE.Mesh(mergeGeometries(frameGeos)!, matFrame);
     frames.castShadow = true;
@@ -521,13 +523,57 @@ export class TowerCab {
   }
 
   /** Brightness of interior lighting (0 = off/day, 1 = full night lighting). */
+  private placeShade(sd: { mesh: THREE.Mesh; bar: THREE.Mesh; nx: number; nz: number; drop: number }) {
+    const span = GLASS_TOP - SILL;
+    const h = Math.max(0.02, span * sd.drop);
+    const yC = GLASS_TOP - h / 2;
+    const a = this.spec.apothem;
+    const out = (y: number) => a + Math.tan(SLANT) * (y - SILL) - 0.13;
+    sd.mesh.scale.y = h;
+    sd.mesh.position.set(sd.nx * out(yC), yC, sd.nz * out(yC));
+    const yB = GLASS_TOP - h;
+    sd.bar.position.set(sd.nx * out(yB), yB, sd.nz * out(yB));
+    sd.mesh.visible = sd.bar.visible = sd.drop > 0.03;
+  }
+
+  /**
+   * Controllers pull the sunshades down on the panes facing a low sun, just
+   * far enough to hide it from the console, and roll them up again at night.
+   * `sunLocal` is the sun direction in cab-local coordinates.
+   */
+  setSun(sunLocal: THREE.Vector3, night: number, dt: number) {
+    const el = Math.asin(THREE.MathUtils.clamp(sunLocal.y, -1, 1));
+    const hz = Math.hypot(sunLocal.x, sunLocal.z) || 1;
+    const sx = sunLocal.x / hz, sz = sunLocal.z / hz;
+    const eye = this.playerSpot;
+    const span = GLASS_TOP - SILL;
+    for (const sd of this.shades) {
+      let want = sd.idle * (1 - night) + 0.06 * night;
+      const facing = sx * sd.nx + sz * sd.nz;
+      if (night < 0.5 && el > 0.02 && el < 1.05 && facing > 0.2) {
+        // where the line of sight to the sun crosses this pane
+        const d = Math.max(0.6, this.spec.apothem - (eye.x * sd.nx + eye.z * sd.nz)) / Math.max(0.25, facing);
+        const yHit = EYE + d * Math.tan(el);
+        const need = (GLASS_TOP - (yHit - 0.3)) / span;
+        if (need > 0) want = Math.max(want, Math.min(0.72, need));
+      }
+      sd.want = want;
+      const step = dt <= 0 ? 1 : 1 - Math.exp(-dt / 3);
+      const next = sd.drop + (sd.want - sd.drop) * step;
+      if (Math.abs(next - sd.drop) > 1e-4) {
+        sd.drop = next;
+        this.placeShade(sd);
+      }
+    }
+  }
+
   setNight(night: number) {
     this.ceilingPanels.emissiveIntensity = 0.04 + night * 0.12;
     // by day the glass mirrors the bright sky-lit cab; at night only the dim
     // glow of the screens
     this.glassUniforms.uReflect.value.setRGB(0.06, 0.065, 0.07).lerp(new THREE.Color(0.004, 0.007, 0.01), night);
     for (const l of this.interiorLights) l.intensity = 0.6 + night * 2.2;
-    for (const s of this.shadeMeshes) (s.material as THREE.MeshStandardMaterial).opacity = 0.62 * (1 - night * 0.5);
+    for (const s of this.shadeMeshes) (s.material as THREE.MeshStandardMaterial).opacity = 0.66 * (1 - night * 0.5);
   }
 
   private vcsPanel() {

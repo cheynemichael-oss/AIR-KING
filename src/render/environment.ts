@@ -90,8 +90,8 @@ export class Environment {
     const su = this.sky.material.uniforms;
     su.turbidity.value = 3.2;
     su.rayleigh.value = 1.4;
-    su.mieCoefficient.value = 0.004;
-    su.mieDirectionalG.value = 0.82;
+    su.mieCoefficient.value = 0.0028;
+    su.mieDirectionalG.value = 0.78;
     su.cloudCoverage.value = cloudCover;
     su.cloudDensity.value = 0.55;
     su.cloudElevation.value = 0.55;
@@ -104,7 +104,15 @@ export class Environment {
       shader.uniforms.skyScale = this.skyScale;
       shader.fragmentShader = shader.fragmentShader
         .replace('void main() {', 'uniform float skyScale;\nvoid main() {')
-        .replace('gl_FragColor = vec4( texColor, 1.0 );', 'gl_FragColor = vec4( texColor * skyScale, 1.0 );');
+        .replace(
+          'gl_FragColor = vec4( texColor, 1.0 );',
+          // soft knee: the glow around a low sun stays bright without
+          // saturating half the screen (and the bloom with it)
+          `vec3 skyC = texColor * skyScale;
+          float skyL = max( max( skyC.r, skyC.g ), skyC.b );
+          if ( skyL > 1.0 ) skyC *= ( 1.0 + ( skyL - 1.0 ) / ( 1.0 + ( skyL - 1.0 ) * 0.55 ) ) / skyL;
+          gl_FragColor = vec4( skyC, 1.0 );`,
+        );
     };
     world.add(this.sky);
 
@@ -192,7 +200,8 @@ export class Environment {
     this.cabSun.intensity = p.sunI * 0.9;
     this.cabHemi.color.copy(p.hemiSky);
     this.cabHemi.groundColor.copy(p.hemiGround);
-    this.cabHemi.intensity = p.hemiI * 0.45;
+    // a cab is a glass box: by day it fills with skylight from every side
+    this.cabHemi.intensity = p.hemiI * 0.85 + 0.06;
 
     this.fog.color.copy(p.fog);
     const u = this.uniforms;

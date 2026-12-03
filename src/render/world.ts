@@ -44,6 +44,8 @@ export class World {
   /** heading (rad) the AIR KING's console faces */
   readonly consoleYaw: number;
   night = 0;
+  private sunLocal = new THREE.Vector3();
+  private cabQuatInv = new THREE.Quaternion();
   private elapsed = 0;
 
   constructor(
@@ -92,6 +94,7 @@ export class World {
     this.cab = new TowerCab({ apothem, sides: 8 });
     this.cab.group.position.set(t.x, floorY, t.z);
     this.cab.group.rotation.y = -this.consoleYaw;
+    this.cabQuatInv.copy(this.cab.group.quaternion).invert();
     pipe.cab.add(this.cab.group);
     this.crew = new Crew(this.cab, cfg.crewCount, opts.crewPositions);
     this.cab.group.add(this.crew.group);
@@ -163,8 +166,9 @@ export class World {
     this.env.cabSun.position.copy(this.cab.group.position).addScaledVector(this.env.sunDir, 30);
     this.env.cabSun.target.position.copy(this.cab.group.position);
     this.cab.setNight(night);
+    this.cab.setSun(this.sunLocal.copy(this.env.sunDir).applyQuaternion(this.cabQuatInv), night, this.elapsed < 0.5 ? 0 : dt);
     pipe.exposure = this.env.palette.exposure;
-    pipe.setBloom(0.35 + night * 0.45, night > 0.5 ? 1.0 : 1.6);
+    pipe.setBloom(0.32 + night * 0.48, night > 0.5 ? 1.0 : 2.0);
     this.env.update(dt);
     const h = pipe.renderer.domElement.height;
     this.airfield.update(this.elapsed, night, pipe.worldCam, h);
