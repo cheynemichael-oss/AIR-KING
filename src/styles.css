@@ -55,9 +55,6 @@ body {
   z-index: 2;
 }
 
-#ui > * {
-  pointer-events: auto;
-}
 
 button {
   font: inherit;

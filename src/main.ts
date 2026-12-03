@@ -1,52 +1,186 @@
 import './styles.css';
-import { detectQuality, type Quality } from './render/pipeline';
-import type { TimeOfDay } from './render/environment';
-import { loadAirport } from './data/loader';
+import { detectQuality } from './render/pipeline';
 import { AIRPORT_CONFIGS, type Difficulty } from './data/airports';
-import { AirportModel } from './sim/airport';
-import { Sim } from './sim/sim';
-import { World } from './render/world';
+import { Game, type GameResult, type GameSettings } from './game';
+import { CabAudio } from './ui/audio';
+import { briefingScreen, loadingScreen, pauseScreen, resultsScreen, titleScreen, type Best } from './ui/menu';
 
-// Temporary render harness (replaced by the full app shell): the world plus a
-// crew-run simulation.
-async function boot() {
-  const params = new URLSearchParams(location.search);
-  const diff = (params.get('d') as Difficulty) || 'easy';
-  const tod = (params.get('t') as TimeOfDay) || 'afternoon';
-  const cfg = AIRPORT_CONFIGS[diff];
-  const canvas = document.getElementById('view') as HTMLCanvasElement;
-  const quality = (params.get('q') as Quality) || detectQuality();
-  const bundle = await loadAirport(cfg.icao, quality === 'low' ? 2048 : 4096, () => {});
-  const model = new AirportModel(bundle.osm, cfg);
-  const sim = new Sim(model, cfg, { playerPositions: [], shiftMinutes: 60, assist: true, seed: Number(params.get('seed') ?? 7), readbackErrors: 0 });
-  const ff = Number(params.get('ff') ?? 0);
-  for (let t = 0; t < ff; t += 0.25) sim.update(0.25);
-  sim.events.length = 0;
-  const world = new World(canvas, cfg, bundle, model, { quality, timeOfDay: tod, crewPositions: ['GND', 'CD', 'CIC', 'TWR', 'CD'] }, { onTap: () => {}, onModeChange: () => {} });
-  const w = window as unknown as Record<string, unknown>;
-  w.__world = world;
-  w.__sim = sim;
-  if (params.get('yaw')) world.look.yaw = (Number(params.get('yaw')) * Math.PI) / 180;
-  if (params.get('pitch')) world.look.pitch = (Number(params.get('pitch')) * Math.PI) / 180;
-  if (params.get('zoom')) world.look.setZoom(Number(params.get('zoom')));
-  const speed = Number(params.get('sp') ?? 1);
-  let last = performance.now();
-  w.__ready = false;
-  let frames = 0;
-  const frame = () => {
-    const now = performance.now();
-    const dt = Math.min(0.1, (now - last) / 1000);
-    last = now;
-    sim.update(dt * speed);
-    sim.events.length = 0;
-    world.frameUpdate(dt, sim.flights, dt * speed);
-    if (++frames > 2) w.__ready = true;
-    requestAnimationFrame(frame);
-  };
-  requestAnimationFrame(frame);
+// The app shell: title -> loading -> briefing -> shift -> results.
+
+type Settings = Omit<GameSettings, 'seed'>;
+
+const store = {
+  get<T>(k: string, def: T): T {
+    try {
+      const v = localStorage.getItem(k);
+      return v ? { ...def, ...JSON.parse(v) } : def;
+    } catch {
+      return def;
+    }
+  },
+  set(k: string, v: unknown) {
+    try {
+      localStorage.setItem(k, JSON.stringify(v));
+    } catch {
+      /* private mode: settings just are not remembered */
+    }
+  },
+};
+
+const DEFAULTS: Settings = {
+  difficulty: 'easy',
+  timeOfDay: 'afternoon',
+  shiftMinutes: 20,
+  positions: ['CD', 'GND', 'TWR'],
+  assist: true,
+  readbackErrors: true,
+  quality: detectQuality(),
+  voice: true,
+  labels: true,
+};
+
+class App {
+  private ui = document.getElementById('ui')!;
+  private audio = new CabAudio();
+  private game: Game | null = null;
+  private overlay: HTMLElement | null = null;
+  private settings: Settings = store.get('airking.settings', DEFAULTS);
+  private best: Best = store.get<Best>('airking.best', {});
+
+  constructor() {
+    const params = new URLSearchParams(location.search);
+    // deep links for testing: ?d=hard&t=night&auto=1
+    const d = params.get('d') as Difficulty | null;
+    if (d && AIRPORT_CONFIGS[d]) this.settings.difficulty = d;
+    const t = params.get('t');
+    if (t) this.settings.timeOfDay = t as Settings['timeOfDay'];
+    const q = params.get('q');
+    if (q) this.settings.quality = q as Settings['quality'];
+    if (params.get('auto')) void this.start(this.settings, Number(params.get('seed') ?? 0) || undefined, params.get('brief') !== '0');
+    else this.title();
+  }
+
+  private show(el: HTMLElement) {
+    const old = this.overlay;
+    if (old) {
+      old.classList.add('out');
+      setTimeout(() => old.remove(), 300);
+    }
+    this.overlay = el;
+    document.body.appendChild(el);
+  }
+
+  private hide() {
+    const old = this.overlay;
+    this.overlay = null;
+    if (old) {
+      old.classList.add('out');
+      setTimeout(() => old.remove(), 300);
+    }
+  }
+
+  title() {
+    this.show(titleScreen(this.settings, this.best, (s) => void this.start(s)));
+  }
+
+  async start(s: Settings, seed = Math.floor(Math.random() * 1e6), brief = true) {
+    this.settings = s;
+    store.set('airking.settings', s);
+    // the tap on "Start" is the gesture that lets us make sound
+    this.audio.unlock();
+    if ('speechSynthesis' in window && s.voice) {
+      const u = new SpeechSynthesisUtterance(' ');
+      u.volume = 0;
+      speechSynthesis.speak(u);
+    }
+    const cfg = AIRPORT_CONFIGS[s.difficulty];
+    const load = loadingScreen(cfg);
+    this.show(load.el);
+    this.disposeGame();
+    // a fresh canvas for every shift
+    const old = document.getElementById('view')!;
+    const canvas = old.cloneNode(false) as HTMLCanvasElement;
+    old.replaceWith(canvas);
+    try {
+      const game = await Game.create(canvas, this.ui, { ...s, seed }, this.audio, (k, label) => load.set(k, label));
+      this.game = game;
+      (window as unknown as Record<string, unknown>).__game = game;
+      game.onPause = () => this.pause();
+      const go = () => {
+        this.audio.unlock();
+        this.hide();
+        game.start((r) => this.results(r));
+      };
+      if (brief) this.show(briefingScreen(cfg, game.settings, game.briefing(), go));
+      else go();
+    } catch (e) {
+      console.error(e);
+      load.error(String((e as Error)?.message ?? e));
+      setTimeout(() => this.title(), 6000);
+    }
+  }
+
+  private pause() {
+    const g = this.game;
+    if (!g) return;
+    this.show(
+      pauseScreen(g.settings, {
+        resume: () => {
+          this.hide();
+          g.resume();
+        },
+        end: () => {
+          this.hide();
+          g.finish(false);
+        },
+        quit: () => {
+          this.disposeGame();
+          this.title();
+        },
+        voice: (on) => {
+          g.setVoice(on);
+          this.settings.voice = on;
+          store.set('airking.settings', this.settings);
+        },
+        labels: (on) => {
+          g.settings.labels = on;
+          this.settings.labels = on;
+          store.set('airking.settings', this.settings);
+        },
+      }),
+    );
+  }
+
+  private results(r: GameResult) {
+    const key = r.cfg.icao;
+    const prev = this.best[key];
+    const pts = Math.round(r.score.points);
+    const isBest = !prev || r.crowns > prev.crowns || (r.crowns === prev.crowns && pts > prev.points);
+    if (isBest && r.completed) {
+      this.best[key] = { crowns: r.crowns, points: pts };
+      store.set('airking.best', this.best);
+    }
+    this.show(
+      resultsScreen(r, isBest && r.completed, {
+        again: () => void this.start(this.settings),
+        next: () => {
+          const next: Difficulty = r.cfg.difficulty === 'easy' ? 'medium' : 'hard';
+          const def = AIRPORT_CONFIGS[next].defaultCrewPositions;
+          void this.start({ ...this.settings, difficulty: next, positions: this.settings.positions.filter((p) => !def.includes(p)).length ? this.settings.positions.filter((p) => !def.includes(p)) : ['TWR'] });
+        },
+        menu: () => {
+          this.disposeGame();
+          this.title();
+        },
+      }),
+    );
+  }
+
+  private disposeGame() {
+    if (!this.game) return;
+    this.game.dispose();
+    this.game = null;
+  }
 }
 
-boot().catch((e) => {
-  console.error(e);
-  document.body.insertAdjacentHTML('beforeend', `<pre style="color:#f88;position:fixed;top:0;left:0;z-index:9">${String(e?.stack || e)}</pre>`);
-});
+new App();

@@ -71,14 +71,21 @@ export class LookController {
   }
 
   /** Lean in to a display. */
-  focusOn(center: THREE.Vector3, normal: THREE.Vector3, quat: THREE.Quaternion, w: number, h: number) {
+  /**
+   * Lean in to a display. `fit` is the share of the viewport it may fill and
+   * `lift` moves it up the screen (a fraction of the viewport height), so it
+   * sits clear of the HUD's aircraft card.
+   */
+  focusOn(center: THREE.Vector3, normal: THREE.Vector3, quat: THREE.Quaternion, w: number, h: number, fit = 0.94, lift = 0) {
     const fov = 46;
     const aspect = window.innerWidth / Math.max(1, window.innerHeight);
     const vt = Math.tan(((fov / 2) * Math.PI) / 180);
-    const dH = h / 2 / vt / 0.94;
-    const dW = w / 2 / (vt * aspect) / 0.94;
+    const dH = h / 2 / vt / fit;
+    const dW = w / 2 / (vt * aspect) / fit;
     const d = Math.max(dH, dW);
-    this.focusPose = { pos: center.clone().addScaledVector(normal, d), quat: quat.clone(), fov };
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(quat);
+    const pos = center.clone().addScaledVector(normal, d).addScaledVector(up, -lift * 2 * d * vt);
+    this.focusPose = { pos, quat: quat.clone(), fov };
     this.setMode('focus');
   }
 
@@ -231,7 +238,9 @@ export class LookController {
     } else {
       this.position.copy(gPos);
       this.quaternion.copy(gQuat);
-      this.fov = gFov;
+      // binocular zoom eases in and out
+      this.fov += (gFov - this.fov) * (1 - Math.exp(-dt * 9));
+      if (Math.abs(gFov - this.fov) < 0.02) this.fov = gFov;
     }
   }
 

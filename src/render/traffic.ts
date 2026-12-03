@@ -348,6 +348,15 @@ export class TrafficRenderer {
   }
 
   /** Screen-space pick: the flight whose body is nearest the ray, within a few pixels. */
+  /** World position just above an aircraft (for its label); false if it is not drawn. */
+  anchor(f: Flight, out: THREE.Vector3): boolean {
+    const v = this.views.get(f.id);
+    if (!v || !v.root.visible) return false;
+    out.copy(v.root.position);
+    out.y += Math.max(4, f.type.height * 1.15);
+    return true;
+  }
+
   pick(ray: THREE.Ray, pxPerRad: number): Flight | null {
     let best: Flight | null = null;
     let bestScore = Infinity;

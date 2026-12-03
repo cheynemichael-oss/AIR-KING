@@ -294,8 +294,28 @@ export class PavementLayout {
       }
     }
 
+    // Some map polygons tagged as apron actually outline the whole airside
+    // paved area, runway included. A real apron never contains a runway.
+    const inRing = (r: number[], x: number, z: number) => {
+      let inside = false;
+      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+        if (r[i + 1] > z !== r[j + 1] > z && x < ((r[j] - r[i]) * (z - r[i + 1])) / (r[j + 1] - r[i + 1]) + r[i]) inside = !inside;
+      }
+      return inside;
+    };
+    const coversRunway = (rings: number[][]) =>
+      model.runways.some((rw) => {
+        const n = Math.max(4, Math.round(rw.length / 50));
+        let hit = 0;
+        for (let i = 0; i <= n; i++) {
+          const x = rw.a.x + ((rw.b.x - rw.a.x) * i) / n, z = rw.a.z + ((rw.b.z - rw.a.z) * i) / n;
+          if (inRing(rings[0], x, z) && !rings.slice(1).some((h) => inRing(h, x, z))) hit++;
+        }
+        return hit / (n + 1) > 0.2;
+      });
     for (const a of osm.aprons) {
       const rings = [a.o, ...a.h];
+      if (coversRunway(rings)) continue;
       this.aprons.push({ rings });
     }
     this.placeApronPoles();

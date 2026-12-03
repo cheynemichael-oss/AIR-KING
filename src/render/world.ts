@@ -114,9 +114,10 @@ export class World {
     this.cab.group.updateMatrixWorld(true);
     const eyeLocal = this.cab.playerSpot.clone().setY(EYE);
     this.look.eye.copy(eyeLocal).applyMatrix4(this.cab.group.matrixWorld);
-    const conPos = this.cab.playerSpot.clone().add(new THREE.Vector3(0, EYE - 0.12, -0.18)).applyMatrix4(this.cab.group.matrixWorld);
-    const conTgt = new THREE.Vector3(0, CONSOLE_H + 0.18, -(this.cab.spec.apothem - 0.5)).applyMatrix4(this.cab.group.matrixWorld);
-    this.look.setConsolePose(conPos, conTgt, 60);
+    // seated-height view of the whole console: strips, radar and surface map
+    const conPos = this.cab.playerSpot.clone().add(new THREE.Vector3(0, EYE - 0.1, 0.12)).applyMatrix4(this.cab.group.matrixWorld);
+    const conTgt = new THREE.Vector3(0, CONSOLE_H + 0.12, -(this.cab.spec.apothem - 0.5)).applyMatrix4(this.cab.group.matrixWorld);
+    this.look.setConsolePose(conPos, conTgt, 62);
     this.airfield.setEye(this.look.eye);
 
     this.clockMs = startTimeFor(opts.timeOfDay, osm.origin.lat, osm.origin.lon, cfg.utcOffset);

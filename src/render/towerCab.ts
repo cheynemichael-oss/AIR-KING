@@ -42,6 +42,10 @@ export class TowerCab {
   readonly sunLightTarget = new THREE.Object3D();
   readonly interiorLights: THREE.PointLight[] = [];
   private ceilingPanels: THREE.MeshStandardMaterial;
+  private glassUniforms = {
+    uTint: { value: new THREE.Color(0.012, 0.02, 0.018) },
+    uReflect: { value: new THREE.Color(0.06, 0.065, 0.07) },
+  };
   private shadeMeshes: THREE.Mesh[] = [];
   readonly lightGun: THREE.Group;
   readonly binoculars: THREE.Group;
@@ -65,12 +69,37 @@ export class TowerCab {
     const matCeil = new THREE.MeshStandardMaterial({ map: ceilTex, roughness: 0.95, side: THREE.DoubleSide });
     const matConsoleTop = new THREE.MeshStandardMaterial({ map: laminateTexture('#454b54'), roughness: 0.55, metalness: 0.1 });
     const matConsoleFront = new THREE.MeshStandardMaterial({ color: 0x2b3036, roughness: 0.7 });
-    const matGlass = new THREE.MeshPhysicalMaterial({
-      color: 0xa9c4c8,
+    // Tower glass is tinted and anti-reflective: it should never throw a
+    // specular hotspot from the cab's own lamps, so it gets its own unlit shader.
+    const matGlass = new THREE.ShaderMaterial({
+      uniforms: this.glassUniforms,
+      vertexShader: /* glsl */ `
+        varying vec3 vN;
+        varying vec3 vW;
+        void main() {
+          vec4 w = modelMatrix * vec4(position, 1.0);
+          vW = w.xyz;
+          vN = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * w;
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uTint;
+        uniform vec3 uReflect;
+        varying vec3 vN;
+        varying vec3 vW;
+        float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        void main() {
+          vec3 V = normalize(cameraPosition - vW);
+          float c = abs(dot(normalize(vN), V));
+          float fres = 0.03 + 0.97 * pow(1.0 - c, 5.0);
+          // faint dust that only shows at grazing angles
+          vec2 q = vW.xz * 7.0 + vW.y * 5.0;
+          float dust = (h(floor(q)) * 0.5 + h(floor(q * 0.37)) * 0.5) * 0.05 * (1.0 - c);
+          float a = 0.1 + fres * 0.45 + dust;
+          vec3 col = mix(uTint, uReflect, clamp(fres * 1.6 + dust * 4.0, 0.0, 1.0));
+          gl_FragColor = vec4(col, a);
+        }`,
       transparent: true,
-      opacity: 0.1,
-      roughness: 0.05,
-      metalness: 0,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -461,8 +490,9 @@ export class TowerCab {
     this.group.add(this.lightGun);
     // binoculars on the console
     this.binoculars = this.makeBinoculars();
-    this.binoculars.position.set(-0.32, CONSOLE_H + 0.035, -(a - CONSOLE_D + 0.18));
-    this.binoculars.rotation.y = 0.4;
+    // lying beside the keyboard, clear of the radar
+    this.binoculars.position.set(-0.52, CONSOLE_H + 0.035, -(a - CONSOLE_D + 0.12));
+    this.binoculars.rotation.y = 1.25;
     this.group.add(this.binoculars);
     // a coffee mug and a clipboard for the player
     const mug = this.makeMug(0x8b1e1e);
@@ -493,6 +523,9 @@ export class TowerCab {
   /** Brightness of interior lighting (0 = off/day, 1 = full night lighting). */
   setNight(night: number) {
     this.ceilingPanels.emissiveIntensity = 0.04 + night * 0.12;
+    // by day the glass mirrors the bright sky-lit cab; at night only the dim
+    // glow of the screens
+    this.glassUniforms.uReflect.value.setRGB(0.06, 0.065, 0.07).lerp(new THREE.Color(0.004, 0.007, 0.01), night);
     for (const l of this.interiorLights) l.intensity = 0.6 + night * 2.2;
     for (const s of this.shadeMeshes) (s.material as THREE.MeshStandardMaterial).opacity = 0.62 * (1 - night * 0.5);
   }

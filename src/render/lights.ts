@@ -30,6 +30,7 @@ const vert = /* glsl */ `
   uniform float uGain;
   varying vec3 vColor;
   varying float vAlpha;
+  varying float vSharp;
   #include <common>
   #include <logdepthbuf_pars_vertex>
   void main() {
@@ -38,6 +39,7 @@ const vert = /* glsl */ `
       gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
       gl_PointSize = 0.0;
       vAlpha = 0.0;
+      vSharp = 1.0;
       vColor = vec3(0.0);
       return;
     }
@@ -45,6 +47,7 @@ const vert = /* glsl */ `
     gl_Position = projectionMatrix * mv;
     #include <logdepthbuf_vertex>
     float dist = max(1.0, -mv.z);
+    // apparent size of the lamp's glow in pixels
     float px = aSize * uPixelScale / dist;
     float k = 1.0;
     if (aKind > 0.5 && aKind < 1.5) {
@@ -64,9 +67,13 @@ const vert = /* glsl */ `
       px *= 1.8;
     }
     float vis = mix(aDay, 1.0, uNight);
-    // far lights stay a couple of pixels wide and get dimmer instead
-    float size = clamp(px, 1.6, 42.0);
-    vAlpha = vis * k * clamp(px / 1.6, 0.25, 1.0) * uGain;
+    // The sprite holds a bright core plus its halo. Distant lamps keep a
+    // readable 3 px dot with a flatter profile and fade gently instead of
+    // shrinking away; close ones stop growing so they never balloon into glare.
+    float size = clamp(px * 3.0, 3.0, 30.0);
+    vSharp = mix(1.6, 9.0, smoothstep(3.0, 12.0, size));
+    // atmospheric extinction (about 55% left at 18 km)
+    vAlpha = vis * k * clamp(px / 1.1, 0.3, 1.0) * uGain * exp(-dist / 30000.0);
     vColor = color;
     gl_PointSize = size;
     if (vAlpha < 0.002) gl_PointSize = 0.0;
@@ -76,6 +83,7 @@ const vert = /* glsl */ `
 const frag = /* glsl */ `
   varying vec3 vColor;
   varying float vAlpha;
+  varying float vSharp;
   #include <common>
   #include <logdepthbuf_pars_fragment>
   void main() {
@@ -83,8 +91,8 @@ const frag = /* glsl */ `
     vec2 p = gl_PointCoord * 2.0 - 1.0;
     float r2 = dot(p, p);
     if (r2 > 1.0) discard;
-    float core = exp(-r2 * 9.0);
-    float halo = exp(-r2 * 3.0) * 0.28;
+    float core = exp(-r2 * vSharp);
+    float halo = exp(-r2 * 3.0) * 0.22 * (1.0 - r2);
     float a = (core * 1.4 + halo) * vAlpha;
     gl_FragColor = vec4(vColor * a, 1.0);
   }

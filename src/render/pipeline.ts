@@ -159,5 +159,7 @@ export class RenderPipeline {
   dispose() {
     this.composer?.dispose();
     this.renderer.dispose();
+    // free the GPU memory now rather than whenever the context is collected
+    this.renderer.forceContextLoss();
   }
 }

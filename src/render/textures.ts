@@ -103,14 +103,16 @@ function valueNoise(x: number, y: number) {
 
 /** Facade texture with window grid. Returns diffuse + emissive (night windows). */
 export function facadeTextures(kind: 'office' | 'glass' | 'residential' | 'industrial' | 'hangar' | 'parking', seed = 1) {
-  const W = 256;
-  const H = 256;
+  // One tile holds 8 floors and 2x the usual bays, so the lit-window pattern
+  // repeats rarely enough not to read as a checkerboard at a distance.
+  const W = 512;
+  const H = 512;
   const [c, g] = canvas(W, H);
   const [ce, ge] = canvas(W, H);
   ge.fillStyle = '#000';
   ge.fillRect(0, 0, W, H);
-  const floors = 4;
-  const cols = kind === 'residential' ? 3 : kind === 'glass' ? 8 : 6;
+  const floors = 8;
+  const cols = kind === 'residential' ? 6 : kind === 'glass' ? 16 : 12;
   const fh = H / floors;
   const cw = W / cols;
   const palettes: Record<string, [string, string]> = {
@@ -131,8 +133,16 @@ export function facadeTextures(kind: 'office' | 'glass' | 'residential' | 'indus
       g.fillRect(x, 0, 2, H);
     }
     if (kind === 'industrial') {
-      g.fillStyle = win;
-      for (let i = 0; i < cols; i++) g.fillRect(i * cw + cw * 0.2, fh * 0.35, cw * 0.6, fh * 0.18);
+      for (let f = 0; f < floors; f += 4) {
+        for (let i = 0; i < cols; i++) {
+          g.fillStyle = win;
+          g.fillRect(i * cw + cw * 0.2, f * fh + fh * 0.35, cw * 0.6, fh * 0.18);
+          if (hash2(i + seed * 7, f) > 0.75) {
+            ge.fillStyle = 'rgba(255,236,200,0.55)';
+            ge.fillRect(i * cw + cw * 0.2, f * fh + fh * 0.35, cw * 0.6, fh * 0.18);
+          }
+        }
+      }
     }
   } else if (kind === 'parking') {
     for (let f = 0; f < floors; f++) {
@@ -140,9 +150,14 @@ export function facadeTextures(kind: 'office' | 'glass' | 'residential' | 'indus
       g.fillRect(0, f * fh + fh * 0.35, W, fh * 0.45);
       g.fillStyle = 'rgba(255,255,255,0.05)';
       g.fillRect(0, f * fh + fh * 0.3, W, 3);
+      // garage decks glow evenly under their sodium/LED fittings
+      ge.fillStyle = 'rgba(255,226,170,0.32)';
+      ge.fillRect(0, f * fh + fh * 0.36, W, fh * 0.42);
     }
   } else {
     for (let f = 0; f < floors; f++) {
+      // whole floors tend to be lit or dark together (cleaners, open-plan offices)
+      const floorLit = hash2(f + seed * 13, seed * 3);
       for (let i = 0; i < cols; i++) {
         const x0 = i * cw + (kind === 'glass' ? 1 : cw * 0.14);
         const y0 = f * fh + (kind === 'glass' ? 1 : fh * 0.22);
@@ -153,10 +168,16 @@ export function facadeTextures(kind: 'office' | 'glass' | 'residential' | 'indus
         grd.addColorStop(1, shade(win, 1.35));
         g.fillStyle = grd;
         g.fillRect(x0, y0, w, h);
-        const lit = hash2(i + seed * 31, f + seed * 17) > 0.68;
-        if (lit) {
-          ge.fillStyle = hash2(i, f + 99) > 0.5 ? '#ffd9a0' : '#fff1d0';
-          ge.globalAlpha = 0.5 + hash2(i + 5, f) * 0.5;
+        const r = hash2(i + seed * 31, f + seed * 17);
+        if (kind === 'glass') {
+          // terminals and glass towers: evenly lit curtain wall, a few dim bays
+          ge.fillStyle = '#fff0d8';
+          ge.globalAlpha = r < 0.8 ? 0.5 + floorLit * 0.25 : 0.15;
+          ge.fillRect(x0, y0, w, h);
+          ge.globalAlpha = 1;
+        } else if (r < 0.15 + floorLit * 0.45) {
+          ge.fillStyle = hash2(i, f + 99) > 0.15 ? '#ffd8a4' : '#f2f0ea';
+          ge.globalAlpha = 0.3 + hash2(i + 5, f) * 0.45;
           ge.fillRect(x0, y0, w, h);
           ge.globalAlpha = 1;
         }

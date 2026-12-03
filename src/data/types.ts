@@ -80,6 +80,8 @@ export interface AirportOsm {
   water: PolyData[];
   windsocks: [number, number][];
   papis: { x: number; z: number; type: string }[];
+  /** major roads: class (1 motorway .. 5 tertiary), polyline, bridge, link */
+  roads?: { c: number; p: number[]; b: number; l: number }[];
   attribution: string[];
 }
 

@@ -12,12 +12,12 @@ type Style = 'office' | 'glass' | 'residential' | 'industrial' | 'hangar' | 'par
 const STYLES: Style[] = ['office', 'glass', 'residential', 'industrial', 'hangar', 'parking'];
 /** texture tile size in metres (width, height) */
 const TILE: Record<Style, [number, number]> = {
-  office: [18, 14],
-  glass: [16, 14],
-  residential: [13, 11],
-  industrial: [28, 14],
-  hangar: [24, 24],
-  parking: [32, 12],
+  office: [36, 28],
+  glass: [32, 28],
+  residential: [26, 22],
+  industrial: [56, 28],
+  hangar: [48, 48],
+  parking: [64, 24],
 };
 
 export interface BuildingOptions {
@@ -135,8 +135,8 @@ export class Buildings {
       if (style) {
         const buf = walls.get(style)!;
         const [tW, tH] = TILE[style];
-        const uOff = Math.floor(hash2(bi, 3) * 8);
-        const vOff = Math.floor(hash2(bi, 5) * 4) * 0.25;
+        const uOff = Math.floor(hash2(bi, 3) * 16) / 16;
+        const vOff = Math.floor(hash2(bi, 5) * 8) * 0.125;
         for (let r = 0; r < rings.length; r++) {
           const ring = rings[r];
           const ccw = area(ring) > 0;
@@ -236,9 +236,9 @@ export class Buildings {
         const phase = hash2(bi, 19);
         if (rad > 25) {
           for (let i = 0; i < Math.min(p.length, 8); i += 2) {
-            this.lights.add(p[i], yTop + 1.5, p[i + 1], [3, 0.12, 0.06], 2.6, kind, phase, 0);
+            this.lights.add(p[i], yTop + 1.5, p[i + 1], [2.2, 0.1, 0.05], 1.6, kind, phase, 0);
           }
-        } else this.lights.add(cx, yTop + 2, cz, [3, 0.12, 0.06], 2.8, kind, phase, 0);
+        } else this.lights.add(cx, yTop + 2, cz, [2.2, 0.1, 0.05], 1.8, kind, phase, 0);
       }
       this.count++;
     }
@@ -295,7 +295,7 @@ export class Buildings {
 
   update(time: number, night: number, camera: THREE.PerspectiveCamera, viewportH: number) {
     this.lights.update(time, night, camera, viewportH);
-    const k = Math.max(0, night - 0.05) * 0.75;
+    const k = Math.max(0, night - 0.05) * 0.6;
     for (const m of this.facadeMats) m.emissiveIntensity = k;
   }
 }
