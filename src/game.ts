@@ -12,6 +12,7 @@ import { World } from './render/world';
 import { ConsoleScreens, type ScreenName } from './ui/screens';
 import { Hud } from './ui/hud';
 import { Radio, type CabAudio } from './ui/audio';
+import type { GyroLook } from './ui/gyro';
 import type { LookMode } from './ui/look';
 import { clamp, dist } from './core/math';
 
@@ -25,6 +26,8 @@ export interface GameSettings {
   quality: Quality;
   voice: boolean;
   labels: boolean;
+  /** turn the phone to look around (motion sensors) */
+  gyro: boolean;
   seed: number;
 }
 
@@ -56,16 +59,18 @@ export class Game {
   private jetT = 0;
   private onEnd: (r: GameResult) => void = () => {};
   onPause: () => void = () => {};
+  /** the player switched gyro look from the HUD */
+  onGyroChange: (on: boolean) => void = () => {};
 
-  private constructor(readonly settings: GameSettings, private audio: CabAudio) {
+  private constructor(readonly settings: GameSettings, private audio: CabAudio, private gyro: GyroLook) {
     this.cfg = AIRPORT_CONFIGS[settings.difficulty];
     this.radio = new Radio(audio);
     this.radio.enabled = settings.voice;
   }
 
   /** Load the airport and build everything; `progress` reports 0..1. */
-  static async create(canvas: HTMLCanvasElement, uiRoot: HTMLElement, settings: GameSettings, audio: CabAudio, progress: (k: number, label: string) => void): Promise<Game> {
-    const g = new Game(settings, audio);
+  static async create(canvas: HTMLCanvasElement, uiRoot: HTMLElement, settings: GameSettings, audio: CabAudio, gyro: GyroLook, progress: (k: number, label: string) => void): Promise<Game> {
+    const g = new Game(settings, audio, gyro);
     const cfg = g.cfg;
     const bundle = await loadAirport(cfg.icao, settings.quality === 'low' ? 2048 : 4096, progress);
     progress(0.93, 'Building the airfield');
@@ -85,6 +90,7 @@ export class Game {
       onTap: (x, y) => g.onTap(x, y),
       onModeChange: (m) => g.onMode(m),
     });
+    g.world.look.gyro = gyro;
     g.screens = new ConsoleScreens(g.world, g.sim);
     g.hud = new Hud(uiRoot, g.sim, cfg, {
       select: (f) => g.select(f),
@@ -101,6 +107,7 @@ export class Game {
       toggleLabels: () => {
         g.settings.labels = !g.settings.labels;
       },
+      toggleGyro: () => g.toggleGyro(),
       pause: () => g.pause(),
       tap: () => audio.blip('tap'),
     });
@@ -128,6 +135,9 @@ export class Game {
   /** The briefing has been read: take the position. */
   start(onEnd: (r: GameResult) => void) {
     this.onEnd = onEnd;
+    this.gyro.reset();
+    // the player asked for gyro look last time: this tap may ask for motion access
+    if (this.settings.gyro && this.gyro.state === 'off') this.toggleGyro();
     this.last = performance.now();
     this.raf = requestAnimationFrame(this.frame);
     this.hud.toast('good', `You have the position${this.settings.positions.length < 3 ? 's' : ''}: ${this.settings.positions.map((p) => (p === 'TWR' ? 'Local' : p === 'GND' ? 'Ground' : 'Clearance')).join(', ')}`);
@@ -171,6 +181,7 @@ export class Game {
       speed: this.speed,
       voice: this.radio.enabled,
       labels: this.settings.labels,
+      gyro: this.gyro.supported ? this.gyro.state : null,
       clockMs: this.world.clockMs,
       camera: this.world.pipe.worldCam,
       anchor: (f, out) => this.world.traffic.anchor(f, out),
@@ -292,6 +303,25 @@ export class Game {
     else look.exitConsole();
   }
 
+  /** Gyro look on or off from the HUD (the tap is the gesture iOS needs). */
+  private toggleGyro() {
+    const gy = this.gyro;
+    if (gy.state === 'pending') return; // still asking: the button pulses meanwhile
+    if (gy.state === 'on') {
+      gy.disable();
+      this.settings.gyro = false;
+      this.onGyroChange(false);
+      return;
+    }
+    void gy.enable().then((r) => {
+      const on = r === 'on';
+      this.settings.gyro = on;
+      this.onGyroChange(on);
+      if (on) this.hud.toast('good', 'Gyro look on: turn your phone to look around');
+      else this.hud.toast('warn', gyroRefusal(r));
+    });
+  }
+
   private cycleZoom() {
     const look = this.world.look;
     if (look.mode !== 'free') look.exitConsole();
@@ -358,4 +388,19 @@ export function crownsFor(s: ScoreSheet, minutes: number, completed: boolean): n
 
 function frameYield() {
   return new Promise<void>((r) => requestAnimationFrame(() => r()));
+}
+
+/** Why gyro look could not start, in the player's terms. */
+export function gyroRefusal(r: 'denied' | 'unavailable' | 'on'): string {
+  if (inFrame()) return 'Motion sensors are blocked while the game runs inside another page. Open the game on its own page to use gyro look.';
+  if (r === 'denied') return 'Motion access was not allowed. You can allow it for this site in your browser settings.';
+  return 'This device\u2019s motion sensors are not available.';
+}
+
+function inFrame() {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
 }

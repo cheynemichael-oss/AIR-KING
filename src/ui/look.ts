@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clamp, wrapPi } from '../core/math';
+import type { GyroLook } from './gyro';
 
 export type LookMode = 'free' | 'console' | 'focus';
 
@@ -13,6 +14,8 @@ export interface LookCallbacks {
  *  - swipe anywhere to look around (with inertia)
  *  - looking down at the console eases the view onto the terminal
  *  - a tap on a display "leans in" to it (focus mode); swipe to back out
+ *  - with gyro look on, turning the phone turns the view as well; at the
+ *    console a deliberate tilt up (or a turn away) stands you back up
  * Everything else is a tap, forwarded to the game for picking.
  */
 export class LookController {
@@ -44,6 +47,10 @@ export class LookController {
   private turnTo: { yaw: number; pitch: number } | null = null;
   consoleYaw = 0;
   private consoleCooldown = 0;
+  /** phone motion, when gyro look is on */
+  gyro: GyroLook | null = null;
+  private tiltUp = 0;
+  private tiltTurn = 0;
 
   constructor(private el: HTMLElement, private cb: LookCallbacks) {
     el.addEventListener('pointerdown', this.onDown);
@@ -124,6 +131,7 @@ export class LookController {
   private setMode(m: LookMode) {
     if (m === this.mode) return;
     this.mode = m;
+    this.tiltUp = this.tiltTurn = 0;
     this.transition = true;
     this.cb.onModeChange(m);
   }
@@ -189,6 +197,7 @@ export class LookController {
   };
 
   update(dt: number) {
+    this.applyGyro(dt);
     // inertia
     if (!this.dragging && this.mode === 'free') {
       this.yaw += this.vYaw * dt;
@@ -245,6 +254,28 @@ export class LookController {
   }
 
   private transition = true;
+
+  private applyGyro(dt: number) {
+    if (!this.gyro) return;
+    const g = this.gyro.take(dt, this.zoom);
+    if (!g.dYaw && !g.dPitch) return;
+    if (this.mode === 'free') {
+      this.yaw += g.dYaw;
+      this.pitch = clamp(this.pitch + g.dPitch, -1.35, 0.75);
+      // a real turn of the phone overrides an automatic "look at"
+      if (this.turnTo && Math.abs(g.dYaw) + Math.abs(g.dPitch) > 0.012) this.turnTo = null;
+      return;
+    }
+    // seated at the console or leaning in to a screen: the view holds still,
+    // but tilting the phone up about 20 degrees (or turning it away) backs out
+    const decay = Math.exp(-dt * 0.5);
+    this.tiltUp = this.tiltUp * decay + g.dPitch;
+    this.tiltTurn = this.tiltTurn * decay + g.dYaw;
+    if (this.tiltUp > 0.35 || Math.abs(this.tiltTurn) > 0.6) {
+      if (this.mode === 'focus') this.exitFocus();
+      else this.exitConsole();
+    }
+  }
 
   /** Current horizontal view heading even in console/focus modes. */
   get viewYaw() {

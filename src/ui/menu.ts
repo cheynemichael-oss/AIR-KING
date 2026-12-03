@@ -16,6 +16,39 @@ const LEVEL: Record<Difficulty, { label: string; color: string }> = {
 
 export type Best = Partial<Record<string, { crowns: number; points: number }>>;
 
+/**
+ * The gyro look switch as the menus see it: `set` must be called straight
+ * from the tap, and resolves with a message to show when it could not turn on.
+ */
+export interface GyroSwitch {
+  supported: boolean;
+  set(on: boolean): Promise<string | null>;
+}
+
+const GYRO_HINT = 'Turn your phone to look around. Swiping still works.';
+
+/** Wire an On/Off segment to the gyro switch, with a line for its status. */
+function wireGyro(sg: HTMLElement, note: HTMLElement | null, gyro: GyroSwitch, set: (on: boolean) => void, hint = GYRO_HINT) {
+  let busy = false;
+  sg.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
+    if (!b || busy) return;
+    busy = true;
+    const on = b.dataset.v === 'on';
+    const mark = (v: boolean) => sg.querySelectorAll<HTMLButtonElement>('button').forEach((x) => x.classList.toggle('on', (x.dataset.v === 'on') === v));
+    mark(on);
+    if (note) note.textContent = on ? 'Checking the motion sensors…' : hint;
+    // called inside the tap, so iOS can show its motion permission prompt
+    void gyro.set(on).then((msg) => {
+      busy = false;
+      const ok = on && !msg;
+      mark(ok);
+      set(ok);
+      if (note) note.textContent = msg ?? hint;
+    });
+  });
+}
+
 const ATTRIBUTION = [
   'Map data © OpenStreetMap contributors (ODbL), via Overture Maps Foundation',
   'Buildings: Overture Maps Foundation (OpenStreetMap, Esri Community Maps, Microsoft, Google Open Buildings)',
@@ -69,7 +102,7 @@ function skyline() {
 
 // ============================================================================ title
 
-export function titleScreen(settings: Omit<GameSettings, 'seed'>, best: Best, onStart: (s: Omit<GameSettings, 'seed'>) => void): HTMLElement {
+export function titleScreen(settings: Omit<GameSettings, 'seed'>, best: Best, onStart: (s: Omit<GameSettings, 'seed'>) => void, gyro?: GyroSwitch): HTMLElement {
   const s = { ...settings, positions: [...settings.positions] };
   const el = document.createElement('div');
   el.className = 'screen title-bg';
@@ -110,6 +143,7 @@ export function titleScreen(settings: Omit<GameSettings, 'seed'>, best: Best, on
         <div class="opt"><label>Readback errors</label>${seg('readbackErrors', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Off' }], s.readbackErrors ? 'on' : 'off')}<small>Pilots sometimes read back wrong. Catch it.</small></div>
         <div class="opt"><label>Radio voices</label>${seg('voice', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Subtitles' }], s.voice ? 'on' : 'off')}</div>
         <div class="opt"><label>Graphics</label>${seg('quality', [{ v: 'low', label: 'Low' }, { v: 'medium', label: 'Medium' }, { v: 'high', label: 'High' }, { v: 'ultra', label: 'Ultra' }], s.quality)}</div>
+        ${gyro?.supported ? `<div class="opt"><label>Gyro look</label>${seg('gyro', [{ v: 'off', label: 'Off' }, { v: 'on', label: 'On' }], s.gyro ? 'on' : 'off')}<small class="gyro-note">${GYRO_HINT}</small></div>` : ''}
       </div>
       <div class="go"><button type="button" class="btn-gold start">${ICON.crown}<span>Start shift</span></button></div>
       <div class="credits">${ATTRIBUTION.map(escapeHtml).join(' · ')}</div>
@@ -127,6 +161,10 @@ export function titleScreen(settings: Omit<GameSettings, 'seed'>, best: Best, on
   );
   el.querySelectorAll<HTMLElement>('.seg').forEach((sg) => {
     const name = sg.dataset.name!;
+    if (name === 'gyro') {
+      if (gyro) wireGyro(sg, el.querySelector('.gyro-note'), gyro, (on) => (s.gyro = on));
+      return;
+    }
     sg.addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
       if (!b) return;
@@ -240,6 +278,7 @@ export interface PauseHandlers {
   quit(): void;
   voice(on: boolean): void;
   labels(on: boolean): void;
+  gyro?: GyroSwitch;
 }
 
 export function pauseScreen(s: GameSettings, h: PauseHandlers): HTMLElement {
@@ -252,6 +291,7 @@ export function pauseScreen(s: GameSettings, h: PauseHandlers): HTMLElement {
       <div class="pause-list">
         <div class="row"><span>Radio voices</span>${seg('voice', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Off' }], s.voice ? 'on' : 'off')}</div>
         <div class="row"><span>Aircraft tags</span>${seg('labels', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Off' }], s.labels ? 'on' : 'off')}</div>
+        ${h.gyro?.supported ? `<div class="row"><span>Gyro look</span>${seg('gyro', [{ v: 'off', label: 'Off' }, { v: 'on', label: 'On' }], s.gyro ? 'on' : 'off')}</div><p class="gyro-note"></p>` : ''}
       </div>
       <div class="actions">
         <button type="button" class="btn-ghost quit">Quit to menu</button>
@@ -259,7 +299,12 @@ export function pauseScreen(s: GameSettings, h: PauseHandlers): HTMLElement {
         <button type="button" class="btn-gold resume"><span>Resume</span></button>
       </div>
     </div>`;
-  el.querySelectorAll<HTMLElement>('.seg').forEach((sg) =>
+  el.querySelectorAll<HTMLElement>('.seg').forEach((sg) => {
+    if (sg.dataset.name === 'gyro') {
+      // the pause menu is short on a landscape phone: a note only to explain
+      if (h.gyro) wireGyro(sg, el.querySelector('.gyro-note'), h.gyro, () => {}, '');
+      return;
+    }
     sg.addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
       if (!b) return;
@@ -267,8 +312,8 @@ export function pauseScreen(s: GameSettings, h: PauseHandlers): HTMLElement {
       const on = b.dataset.v === 'on';
       if (sg.dataset.name === 'voice') h.voice(on);
       else h.labels(on);
-    }),
-  );
+    });
+  });
   el.querySelector('.resume')!.addEventListener('click', () => h.resume());
   el.querySelector('.end')!.addEventListener('click', () => h.end());
   el.querySelector('.quit')!.addEventListener('click', () => h.quit());

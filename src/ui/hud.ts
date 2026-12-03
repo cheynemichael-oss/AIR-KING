@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import type { Command, Flight, Sim, SimEvent } from '../sim/sim';
 import type { AirportConfig } from '../data/airports';
 import type { LookMode } from './look';
+import type { GyroState } from './gyro';
 import { NM } from '../core/math';
 import { POS_COLOR, POS_NAME, awaiting, clockText, escapeHtml, statusOf, typeWake, waitColor } from './format';
 
@@ -20,6 +21,7 @@ export interface HudCallbacks {
   setSpeed(s: number): void;
   toggleVoice(): void;
   toggleLabels(): void;
+  toggleGyro(): void;
   pause(): void;
   tap(): void;
 }
@@ -31,6 +33,8 @@ export interface HudState {
   speed: number;
   voice: boolean;
   labels: boolean;
+  /** null when this device has no motion sensors to offer */
+  gyro: GyroState | null;
   clockMs: number;
   camera: THREE.PerspectiveCamera;
   anchor: (f: Flight, out: THREE.Vector3) => boolean;
@@ -51,6 +55,7 @@ export const ICON = {
   tag: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12V4h8l10 10-8 8z" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round"/><circle cx="7.5" cy="8.5" r="1.6" fill="currentColor"/></svg>',
   close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>',
   warn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20z" fill="currentColor"/><path d="M12 9v5M12 16.5v.5" stroke="#111" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  gyro: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="4" width="7" height="13" rx="1.6" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M11 14.5h2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M4.5 9.5a8.5 8.5 0 0 0 3 9M19.5 9.5a8.5 8.5 0 0 1-3 9" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/><path d="m5.6 19.4 2-.9-.5-2.1M18.4 19.4l-2-.9.5-2.1" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 
 export class Hud {
@@ -104,6 +109,7 @@ export class Hud {
         <button class="btn big view" title="Look at the console">${ICON.console}<span>Console</span></button>
         <button class="btn big zoom free-only" title="Binoculars">${ICON.binoculars}<span>1×</span></button>
         <button class="btn big labels free-only" title="Aircraft labels">${ICON.tag}<span>Tags</span></button>
+        <button class="btn big gyro free-only hidden" title="Gyro look: turn your phone to look around">${ICON.gyro}<span>Gyro</span></button>
         <button class="btn big scr cab-only" data-scr="strips" title="Flight strips">${ICON.strips}<span>Strips</span></button>
         <button class="btn big scr cab-only" data-scr="radar" title="Radar">${ICON.radar}<span>Radar</span></button>
         <button class="btn big scr cab-only" data-scr="info" title="Surface map">${ICON.surface}<span>Surface</span></button>
@@ -137,6 +143,7 @@ export class Hud {
     on('.view', () => cb.toggleConsole());
     on('.zoom', () => cb.cycleZoom());
     on('.labels', () => cb.toggleLabels());
+    on('.gyro', () => cb.toggleGyro());
     this.el.querySelectorAll<HTMLElement>('.scr').forEach((b) =>
       b.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -233,6 +240,10 @@ export class Hud {
       zb.classList.toggle('on', s.zoom > 1.01);
     }
     this.q('.labels').classList.toggle('on', s.labels);
+    const gb = this.q('.gyro');
+    gb.classList.toggle('hidden', s.gyro === null);
+    gb.classList.toggle('on', s.gyro === 'on');
+    gb.classList.toggle('pending', s.gyro === 'pending');
     this.el.classList.toggle('incab', inCab);
     this.el.classList.toggle('focus', s.mode === 'focus');
 

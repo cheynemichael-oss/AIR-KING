@@ -531,6 +531,39 @@
 .pause-list .seg {
   min-width: 170px;
 }
+.pause-list .gyro-note {
+  margin: -4px 2px 0;
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.pause-list .gyro-note:empty {
+  display: none;
+}
+
+/* a phone on its side: keep the dialogs' buttons in view */
+@media (max-height: 460px) {
+  .screen {
+    padding-top: calc(10px + var(--safe-t));
+    padding-bottom: calc(12px + var(--safe-b));
+  }
+  .dialog {
+    padding: 14px 18px;
+  }
+  .pause-list {
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .pause-list .seg button {
+    min-height: 34px;
+  }
+  .dialog .actions {
+    margin-top: 12px;
+  }
+  .dialog .actions .btn-gold {
+    min-height: 44px;
+  }
+}
 
 /* ---------- results */
 .results .crowns {

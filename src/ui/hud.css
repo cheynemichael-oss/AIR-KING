@@ -41,6 +41,23 @@
   border-color: rgba(242, 177, 52, 0.7);
   color: var(--gold-2);
 }
+.hud .side .btn.hidden {
+  display: none;
+}
+.hud .btn.pending {
+  animation: hud-breathe 0.9s ease-in-out infinite;
+}
+@keyframes hud-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hud .btn.pending {
+    animation: none;
+    opacity: 0.6;
+  }
+}
 
 .hud i.pos {
   display: inline-flex;

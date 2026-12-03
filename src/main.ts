@@ -1,9 +1,10 @@
 import './styles.css';
 import { detectQuality } from './render/pipeline';
 import { AIRPORT_CONFIGS, type Difficulty } from './data/airports';
-import { Game, type GameResult, type GameSettings } from './game';
+import { Game, gyroRefusal, type GameResult, type GameSettings } from './game';
 import { CabAudio } from './ui/audio';
-import { briefingScreen, loadingScreen, pauseScreen, resultsScreen, titleScreen, type Best } from './ui/menu';
+import { GyroLook } from './ui/gyro';
+import { briefingScreen, loadingScreen, pauseScreen, resultsScreen, titleScreen, type Best, type GyroSwitch } from './ui/menu';
 
 // The app shell: title -> loading -> briefing -> shift -> results.
 
@@ -37,6 +38,7 @@ const DEFAULTS: Settings = {
   quality: detectQuality(),
   voice: true,
   labels: true,
+  gyro: false,
 };
 
 class App {
@@ -46,6 +48,23 @@ class App {
   private overlay: HTMLElement | null = null;
   private settings: Settings = store.get('airking.settings', DEFAULTS);
   private best: Best = store.get<Best>('airking.best', {});
+  /** phone motion look; lives across shifts so iOS asks only once */
+  private gyro = new GyroLook();
+  /** the menus' gyro switch: remembers the choice, explains a refusal */
+  private gyroSwitch: GyroSwitch = {
+    supported: this.gyro.supported,
+    set: (on) => {
+      if (!on) {
+        this.gyro.disable();
+        this.saveGyro(false);
+        return Promise.resolve(null);
+      }
+      return this.gyro.enable().then((r) => {
+        this.saveGyro(r === 'on');
+        return r === 'on' ? null : gyroRefusal(r);
+      });
+    },
+  };
 
   constructor() {
     const params = new URLSearchParams(location.search);
@@ -80,7 +99,13 @@ class App {
   }
 
   title() {
-    this.show(titleScreen(this.settings, this.best, (s) => void this.start(s)));
+    this.show(titleScreen(this.settings, this.best, (s) => void this.start(s), this.gyroSwitch));
+  }
+
+  private saveGyro(on: boolean) {
+    this.settings.gyro = on;
+    if (this.game) this.game.settings.gyro = on;
+    store.set('airking.settings', this.settings);
   }
 
   async start(s: Settings, seed = Math.floor(Math.random() * 1e6), brief = true) {
@@ -102,10 +127,11 @@ class App {
     const canvas = old.cloneNode(false) as HTMLCanvasElement;
     old.replaceWith(canvas);
     try {
-      const game = await Game.create(canvas, this.ui, { ...s, seed }, this.audio, (k, label) => load.set(k, label));
+      const game = await Game.create(canvas, this.ui, { ...s, seed }, this.audio, this.gyro, (k, label) => load.set(k, label));
       this.game = game;
       (window as unknown as Record<string, unknown>).__game = game;
       game.onPause = () => this.pause();
+      game.onGyroChange = (on) => this.saveGyro(on);
       const go = () => {
         this.audio.unlock();
         this.hide();
@@ -128,6 +154,7 @@ class App {
   private pause() {
     const g = this.game;
     if (!g) return;
+    g.settings.gyro = this.gyro.state === 'on';
     this.show(
       pauseScreen(g.settings, {
         resume: () => {
@@ -152,6 +179,7 @@ class App {
           this.settings.labels = on;
           store.set('airking.settings', this.settings);
         },
+        gyro: this.gyroSwitch,
       }),
     );
   }
