@@ -115,8 +115,13 @@ class App {
       else go();
     } catch (e) {
       console.error(e);
-      load.error(String((e as Error)?.message ?? e));
-      setTimeout(() => this.title(), 6000);
+      const msg = String((e as Error)?.message ?? e);
+      load.error(
+        /webgl/i.test(msg)
+          ? 'This browser could not start 3D graphics (WebGL). Turn on hardware acceleration in its settings, or try another browser, then start the shift again.'
+          : msg,
+      );
+      setTimeout(() => this.title(), 9000);
     }
   }
 
