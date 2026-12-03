@@ -1558,7 +1558,7 @@ export class Sim {
       }
       case 'reqTaxi': {
         const r = this.cachedRoute(f, 'out');
-        add({ id: 'taxi', label: `Taxi runway ${end?.id}`, sub: r ? `via ${r.names.join(' ')}${r.crossings.length ? ` · hold short ${this.crossId(r)}` : ''}` : 'no route', pos: 'GND', primary: true });
+        add({ id: 'taxi', label: `Taxi runway ${end?.id}`, sub: r ? `via ${r.names.join(' ')}${r.crossings.length ? ` · hold short ${this.crossId(r)}` : ''}` : 'no route', pos: 'GND', primary: true, warn: this.checkTaxi(f, r) });
         add({ id: 'hold', label: 'Hold position', sub: 'expect delay', pos: 'GND' });
         break;
       }
@@ -1605,7 +1605,7 @@ export class Sim {
       }
       case 'reqTaxiIn': {
         const r = this.cachedRoute(f, 'in');
-        add({ id: 'taxiIn', label: `Taxi to ${f.stand?.kind === 'gate' ? 'gate ' + f.stand.ref : 'ramp'}`, sub: r ? `via ${r.names.join(' ')}${r.crossings.length ? ` · hold short ${this.crossId(r)}` : ''}` : '', pos: 'GND', primary: true });
+        add({ id: 'taxiIn', label: `Taxi to ${f.stand?.kind === 'gate' ? 'gate ' + f.stand.ref : 'ramp'}`, sub: r ? `via ${r.names.join(' ')}${r.crossings.length ? ` · hold short ${this.crossId(r)}` : ''}` : '', pos: 'GND', primary: true, warn: this.checkTaxi(f, r) });
         break;
       }
       case 'goAround':
@@ -1630,6 +1630,36 @@ export class Sim {
       if (g === f || !g.onGround || g.stage === 'static' || g.stage === 'parked') continue;
       if (g.spd < 0.5 && g.stage !== 'pushing') continue;
       if (dist(g.nx, g.nz, J.x, J.z) < 140) return `${g.cs} taxiing nearby`;
+    }
+    return null;
+  }
+
+  /** Opposite-direction traffic still ahead on a taxiway the new route uses. */
+  checkTaxi(f: Flight, r: Route | null): string | null {
+    if (!r) return null;
+    const mine = new Map<number, boolean>();
+    for (let i = 0; i < r.edges.length; i++) {
+      const e = this.model.edges[r.edges[i]];
+      if (e.rwy || e.stand) continue;
+      mine.set(e.id, e.a === r.nodes[i]);
+    }
+    for (const g of this.flights) {
+      if (g === f || !g.route || !g.onGround || g.atcHold) continue;
+      if (g.stage !== 'taxiOut' && g.stage !== 'taxiIn') continue;
+      const gr = g.route;
+      // only the part of its route still ahead of it
+      let k = 0, best = Infinity;
+      for (let i = 0; i < gr.nodes.length; i++) {
+        const n = this.model.nodes[gr.nodes[i]];
+        const d = (n.x - g.nx) ** 2 + (n.z - g.nz) ** 2;
+        if (d < best) (best = d), (k = i);
+      }
+      for (let i = Math.max(0, k - 1); i < gr.edges.length; i++) {
+        const fwd = mine.get(gr.edges[i]);
+        if (fwd === undefined) continue;
+        const e = this.model.edges[gr.edges[i]];
+        if (fwd !== (e.a === gr.nodes[i])) return `${g.cs} taxiing opposite way${e.ref ? ` on ${e.ref}` : ''}`;
+      }
     }
     return null;
   }
