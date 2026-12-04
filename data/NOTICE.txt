@@ -1,0 +1,14 @@
+AIR KING map data: credits and licenses
+
+The airport scenes in this folder were built from open data:
+
+- Map features (osm.json): (c) OpenStreetMap contributors, via Overture Maps
+  Foundation. These derived map files are made available under the Open
+  Database License (ODbL) 1.0: https://opendatacommons.org/licenses/odbl/1-0/
+- Buildings (osm.json): Overture Maps Foundation (OpenStreetMap, Esri Community
+  Maps, Microsoft, Google Open Buildings), ODbL 1.0.
+- Runways: OurAirports (public domain).
+- Elevation (height_*.json, terrain.json): AWS Terrain Tiles (USGS 3DEP,
+  NASA SRTM, GMTED, ETOPO1).
+- Imagery (ortho_*.jpg, water_*.png): USGS The National Map / USDA NAIP
+  (public domain).
