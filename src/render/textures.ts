@@ -171,13 +171,13 @@ export function facadeTextures(kind: 'office' | 'glass' | 'residential' | 'indus
         const r = hash2(i + seed * 31, f + seed * 17);
         if (kind === 'glass') {
           // terminals and glass towers: evenly lit curtain wall, a few dim bays
-          ge.fillStyle = '#fff0d8';
-          ge.globalAlpha = r < 0.8 ? 0.5 + floorLit * 0.25 : 0.15;
+          ge.fillStyle = '#ffeed6';
+          ge.globalAlpha = r < 0.8 ? 0.3 + floorLit * 0.1 : 0.16;
           ge.fillRect(x0, y0, w, h);
           ge.globalAlpha = 1;
         } else if (r < 0.15 + floorLit * 0.45) {
           ge.fillStyle = hash2(i, f + 99) > 0.15 ? '#ffd8a4' : '#f2f0ea';
-          ge.globalAlpha = 0.3 + hash2(i + 5, f) * 0.45;
+          ge.globalAlpha = 0.22 + hash2(i + 5, f) * 0.3;
           ge.fillRect(x0, y0, w, h);
           ge.globalAlpha = 1;
         }

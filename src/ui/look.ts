@@ -11,8 +11,10 @@ export interface LookCallbacks {
 
 /**
  * First-person look controller for the tower cab.
- *  - swipe anywhere to look around (with inertia)
- *  - looking down at the console eases the view onto the terminal
+ *  - swipe anywhere to look around: the scene stays under your finger, a
+ *    flick carries on and slows (or, inverted, the view turns the way you
+ *    swipe); two fingers pinch the binoculars in and out
+ *  - looking down at the console (once you let go) eases onto the terminal
  *  - a tap on a display "leans in" to it (focus mode); swipe to back out
  *  - with gyro look on, turning the phone turns the view as well; at the
  *    console a deliberate tilt up (or a turn away) stands you back up
@@ -30,9 +32,14 @@ export class LookController {
   readonly quaternion = new THREE.Quaternion();
   fov = 62;
 
+  /** swipe turns the view the way the finger moves, instead of dragging the scene */
+  invert = false;
+
   private vYaw = 0;
   private vPitch = 0;
   private dragging = false;
+  /** past the tap slop: the swipe is turning the view */
+  private swiping = false;
   private pointerId = -1;
   private startX = 0;
   private startY = 0;
@@ -41,6 +48,10 @@ export class LookController {
   private lastT = 0;
   private moved = 0;
   private downT = 0;
+  /** recent view angles while swiping, for a steady flick speed on release */
+  private trail: { t: number; yaw: number; pitch: number }[] = [];
+  private fingers = new Map<number, { x: number; y: number }>();
+  private pinch: { d0: number; z0: number } | null = null;
 
   private consolePose = { pos: new THREE.Vector3(), quat: new THREE.Quaternion(), fov: 58 };
   private focusPose: { pos: THREE.Vector3; quat: THREE.Quaternion; fov: number } | null = null;
@@ -142,58 +153,100 @@ export class LookController {
   };
 
   private onDown = (e: PointerEvent) => {
-    if (this.pointerId !== -1) return;
+    this.fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.fingers.size === 2 && this.mode === 'free') {
+      // a second finger: pinch the binoculars, and this is no longer a swipe or a tap
+      const [a, b] = [...this.fingers.values()];
+      this.pinch = { d0: Math.max(24, Math.hypot(a.x - b.x, a.y - b.y)), z0: this.zoom };
+      this.dragging = this.swiping = false;
+      this.vYaw = this.vPitch = 0;
+      return;
+    }
+    if (this.pointerId !== -1 || this.fingers.size > 1) return;
     this.pointerId = e.pointerId;
     this.dragging = true;
+    this.swiping = false;
     this.startX = this.lastX = e.clientX;
     this.startY = this.lastY = e.clientY;
     this.lastT = this.downT = performance.now();
     this.moved = 0;
+    this.trail.length = 0;
     this.vYaw = this.vPitch = 0;
     this.turnTo = null;
   };
 
   private onMove = (e: PointerEvent) => {
+    const finger = this.fingers.get(e.pointerId);
+    if (!finger) return;
+    finger.x = e.clientX;
+    finger.y = e.clientY;
+    if (this.pinch) {
+      if (this.fingers.size >= 2) {
+        const [a, b] = [...this.fingers.values()];
+        this.zoom = clamp((this.pinch.z0 * Math.hypot(a.x - b.x, a.y - b.y)) / this.pinch.d0, 1, 8);
+      }
+      return;
+    }
     if (!this.dragging || e.pointerId !== this.pointerId) return;
+    const now = performance.now();
+    this.moved = Math.max(this.moved, Math.hypot(e.clientX - this.startX, e.clientY - this.startY));
+    // below the slop it may still be a tap; past it, the whole movement counts
+    if (!this.swiping && this.moved < 8) return;
+    this.swiping = true;
     const dx = e.clientX - this.lastX;
     const dy = e.clientY - this.lastY;
-    this.moved += Math.abs(dx) + Math.abs(dy);
-    const now = performance.now();
-    const dt = Math.max(1, now - this.lastT) / 1000;
     this.lastX = e.clientX;
     this.lastY = e.clientY;
     this.lastT = now;
-    if (this.moved < 8) return;
-    const h = Math.max(1, window.innerHeight);
-    const k = ((this.fov * Math.PI) / 180) / h; // radians per pixel
+    const s = this.invert ? -1 : 1;
     if (this.mode === 'focus') {
       if (this.moved > 40) this.exitFocus();
       return;
     }
     if (this.mode === 'console') {
-      // dragging upward (finger moving down) leaves the console
-      if (e.clientY - this.startY > 50) this.exitConsole();
+      // pulling the view up (or a long sideways swipe) leaves the console
+      if (s * (e.clientY - this.startY) > 50) this.exitConsole();
       else if (Math.abs(e.clientX - this.startX) > 120) this.exitConsole();
       return;
     }
-    const sens = 1.0;
-    this.yaw -= dx * k * sens;
-    this.pitch = clamp(this.pitch + dy * k * sens, -1.35, 0.75);
-    this.vYaw = (-dx * k * sens) / dt;
-    this.vPitch = (dy * k * sens) / dt;
+    // the point under the finger stays under it: pixels to angle through
+    // the camera's own projection, wider in heading when looking up or down
+    const f = Math.max(1, window.innerHeight) / 2 / Math.tan((this.fov * Math.PI) / 360);
+    this.yaw -= (s * dx) / f / Math.max(0.6, Math.cos(this.pitch));
+    this.pitch = clamp(this.pitch + (s * dy) / f, -1.35, 0.75);
+    this.trail.push({ t: now, yaw: this.yaw, pitch: this.pitch });
+    while (this.trail.length > 2 && now - this.trail[0].t > 120) this.trail.shift();
   };
 
   private onUp = (e: PointerEvent) => {
+    this.fingers.delete(e.pointerId);
+    if (this.pinch) {
+      if (this.fingers.size < 2) {
+        // the finger left behind does not start a swipe
+        this.pinch = null;
+        this.pointerId = -1;
+        this.dragging = this.swiping = false;
+      }
+      return;
+    }
     if (e.pointerId !== this.pointerId) return;
     this.pointerId = -1;
     this.dragging = false;
-    const dt = performance.now() - this.downT;
-    if (this.moved < 10 && dt < 600) {
+    const now = performance.now();
+    if (!this.swiping && now - this.downT < 600) {
       this.cb.onTap(e.clientX, e.clientY);
       this.vYaw = this.vPitch = 0;
-    } else if (performance.now() - this.lastT > 80) {
+    } else if (this.swiping && this.mode === 'free' && now - this.lastT < 60 && this.trail.length > 1) {
+      // flick: the average speed over the last ~80 ms, not one jumpy event
+      const last = this.trail[this.trail.length - 1];
+      const first = this.trail.find((p) => last.t - p.t <= 80) ?? this.trail[0];
+      const span = Math.max(16, last.t - first.t) / 1000;
+      this.vYaw = clamp(wrapPi(last.yaw - first.yaw) / span, -5, 5);
+      this.vPitch = clamp((last.pitch - first.pitch) / span, -3, 3);
+    } else {
       this.vYaw = this.vPitch = 0;
     }
+    this.swiping = false;
   };
 
   update(dt: number) {
@@ -214,9 +267,15 @@ export class LookController {
       this.pitch += dp * k;
       if (Math.abs(dy) < 0.002 && Math.abs(dp) < 0.002) this.turnTo = null;
     }
+    // a bad angle from anywhere must not stick (it would blank the view for good)
+    if (!Number.isFinite(this.yaw)) this.yaw = this.consoleYaw;
+    if (!Number.isFinite(this.pitch)) this.pitch = 0;
+    if (!Number.isFinite(this.vYaw) || !Number.isFinite(this.vPitch)) this.vYaw = this.vPitch = 0;
+    if (!Number.isFinite(this.zoom)) this.zoom = 1;
     this.consoleCooldown = Math.max(0, this.consoleCooldown - dt);
-    // auto-enter console when looking down toward it
-    if (this.mode === 'free' && this.consoleCooldown <= 0 && this.pitch < -0.68 && Math.abs(wrapPi(this.yaw - this.consoleYaw)) < 0.95) {
+    // auto-enter console when looking down toward it, once the finger is off
+    // the glass (so a swipe down to see the apron is never yanked away)
+    if (this.mode === 'free' && !this.dragging && !this.pinch && this.consoleCooldown <= 0 && this.pitch < -0.68 && Math.abs(wrapPi(this.yaw - this.consoleYaw)) < 0.95) {
       this.setMode('console');
       this.vYaw = this.vPitch = 0;
     }
@@ -254,6 +313,12 @@ export class LookController {
   }
 
   private transition = true;
+
+  /** Looking through the binoculars: zoomed in far enough that the cab
+   *  itself (a frame, a shade's hem a metre away) is just a blur. */
+  get binoculars(): boolean {
+    return this.mode === 'free' && this.fov < this.baseFov / 1.8;
+  }
 
   private applyGyro(dt: number) {
     if (!this.gyro) return;

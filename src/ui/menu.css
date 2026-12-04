@@ -443,6 +443,29 @@
 .atis b {
   color: var(--gold-2);
 }
+.vip-brief {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(255, 210, 74, 0.14), rgba(255, 210, 74, 0.06));
+  border: 1px solid rgba(255, 210, 74, 0.45);
+  font-size: 14px;
+  line-height: 1.5;
+  color: #f3e6c0;
+}
+.vip-brief > svg {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-top: 2px;
+  color: #ffd24a;
+}
+.vip-brief b {
+  color: #ffe9a6;
+}
 .brief-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));

@@ -5,6 +5,7 @@ import './menu.css';
 import { AIRPORT_CONFIGS, type AirportConfig, type Difficulty } from '../data/airports';
 import type { GameResult, GameSettings } from '../game';
 import type { Pos } from '../sim/sim';
+import type { VipBrief } from '../sim/vip';
 import { ICON } from './hud';
 import { POS_COLOR, escapeHtml, zuluText } from './format';
 
@@ -26,6 +27,20 @@ export interface GyroSwitch {
 }
 
 const GYRO_HINT = 'Turn your phone to look around. Swiping still works.';
+
+const TRAFFIC_NOTE: Record<GameSettings['traffic'], string> = {
+  light: 'A quiet day: about two thirds of the usual schedule.',
+  normal: 'The airport’s usual schedule for the time of day.',
+  busy: 'A third more traffic, and more of it already moving when you plug in.',
+  holiday: 'Holiday weekend: the heaviest schedule, arriving in rushes.',
+};
+
+const WEATHER_NOTE: Record<GameSettings['weather'], string> = {
+  sunny: 'Clear skies and good visibility.',
+  cloudy: 'An overcast layer, flat light.',
+  rainy: 'Rain and low cloud. Wet runways mean longer landing rolls.',
+  dynamic: 'The forecast changes during the shift: watch the ATIS.',
+};
 
 /** Wire an On/Off segment to the gyro switch, with a line for its status. */
 function wireGyro(sg: HTMLElement, note: HTMLElement | null, gyro: GyroSwitch, set: (on: boolean) => void, hint = GYRO_HINT) {
@@ -131,7 +146,10 @@ export function titleScreen(settings: Omit<GameSettings, 'seed'>, best: Best, on
       <div class="cards">${card('easy')}${card('medium')}${card('hard')}</div>
       <div class="section-h" style="margin-top:20px"><h2>Shift</h2></div>
       <div class="options">
+        <div class="opt"><label>Traffic</label>${seg('traffic', [{ v: 'light', label: 'Light' }, { v: 'normal', label: 'Normal' }, { v: 'busy', label: 'Busy' }, { v: 'holiday', label: 'Holiday' }], s.traffic)}<small class="traffic-note">${TRAFFIC_NOTE[s.traffic]}</small></div>
         <div class="opt"><label>Time of day</label>${seg('timeOfDay', [{ v: 'morning', label: 'Morning' }, { v: 'afternoon', label: 'Day' }, { v: 'sunset', label: 'Sunset' }, { v: 'night', label: 'Night' }], s.timeOfDay)}</div>
+        <div class="opt"><label>Weather</label>${seg('weather', [{ v: 'sunny', label: 'Sunny' }, { v: 'cloudy', label: 'Cloudy' }, { v: 'rainy', label: 'Rainy' }, { v: 'dynamic', label: 'Changing' }], s.weather)}<small class="weather-note">${WEATHER_NOTE[s.weather]}</small></div>
+        <div class="opt"><label>VIP arrival · chance</label>${seg('vipChance', [{ v: '0', label: 'Off' }, { v: '25', label: '25%' }, { v: '50', label: '50%' }, { v: '75', label: '75%' }, { v: '100', label: '100%' }, { v: 'random', label: '?' }], String(s.vipChance))}<small>Air Force One or another head of state may land during your shift. “?” keeps the odds a secret.</small></div>
         <div class="opt"><label>Shift length · minutes</label>${seg('shiftMinutes', [{ v: 10, label: '10' }, { v: 20, label: '20' }, { v: 30, label: '30' }, { v: 45, label: '45' }], s.shiftMinutes)}</div>
         <div class="opt"><label>Your positions</label>
           <div class="seg multi" data-name="positions">
@@ -142,8 +160,14 @@ export function titleScreen(settings: Omit<GameSettings, 'seed'>, best: Best, on
         <div class="opt"><label>Safety assist</label>${seg('assist', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Off' }], s.assist ? 'on' : 'off')}<small>Flags an unsafe clearance before you give it.</small></div>
         <div class="opt"><label>Readback errors</label>${seg('readbackErrors', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Off' }], s.readbackErrors ? 'on' : 'off')}<small>Pilots sometimes read back wrong. Catch it.</small></div>
         <div class="opt"><label>Radio voices</label>${seg('voice', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Subtitles' }], s.voice ? 'on' : 'off')}</div>
+      </div>
+      <div class="section-h" style="margin-top:20px"><h2>View</h2></div>
+      <div class="options">
         <div class="opt"><label>Graphics</label>${seg('quality', [{ v: 'low', label: 'Low' }, { v: 'medium', label: 'Medium' }, { v: 'high', label: 'High' }, { v: 'ultra', label: 'Ultra' }], s.quality)}</div>
+        <div class="opt"><label>Swipe to look</label>${seg('invertLook', [{ v: 'off', label: 'Standard' }, { v: 'on', label: 'Inverted' }], s.invertLook ? 'on' : 'off')}<small>Standard drags the view with your finger. Inverted turns the way you swipe.</small></div>
         ${gyro?.supported ? `<div class="opt"><label>Gyro look</label>${seg('gyro', [{ v: 'off', label: 'Off' }, { v: 'on', label: 'On' }], s.gyro ? 'on' : 'off')}<small class="gyro-note">${GYRO_HINT}</small></div>` : ''}
+        <div class="opt"><label>Taxi routes</label>${seg('taxiPaths', [{ v: 'off', label: 'Off' }, { v: 'selected', label: 'Selected' }, { v: 'all', label: 'All' }], s.taxiPaths)}<small>Paints each taxiing aircraft's cleared route on the pavement, once its wheels are down.</small></div>
+        <div class="opt"><label>Gate labels</label>${seg('gateLabels', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Off' }], s.gateLabels ? 'on' : 'off')}</div>
       </div>
       <div class="go"><button type="button" class="btn-gold start">${ICON.crown}<span>Start shift</span></button></div>
       <div class="credits">${ATTRIBUTION.map(escapeHtml).join(' · ')}</div>
@@ -184,6 +208,16 @@ export function titleScreen(settings: Omit<GameSettings, 'seed'>, best: Best, on
       else if (name === 'readbackErrors') s.readbackErrors = v === 'on';
       else if (name === 'voice') s.voice = v === 'on';
       else if (name === 'quality') s.quality = v as GameSettings['quality'];
+      else if (name === 'traffic') {
+        s.traffic = v as GameSettings['traffic'];
+        el.querySelector('.traffic-note')!.textContent = TRAFFIC_NOTE[s.traffic];
+      } else if (name === 'weather') {
+        s.weather = v as GameSettings['weather'];
+        el.querySelector('.weather-note')!.textContent = WEATHER_NOTE[s.weather];
+      } else if (name === 'vipChance') s.vipChance = v === 'random' ? 'random' : Number(v);
+      else if (name === 'invertLook') s.invertLook = v === 'on';
+      else if (name === 'taxiPaths') s.taxiPaths = v as GameSettings['taxiPaths'];
+      else if (name === 'gateLabels') s.gateLabels = v === 'on';
     });
   });
   el.querySelector('.start')!.addEventListener('click', () => onStart(s));
@@ -234,7 +268,15 @@ export function loadingScreen(cfg: AirportConfig) {
 export interface BriefingInfo {
   clockMs: number;
   departures: number;
+  /** arrivals expected this shift */
   arrivals: number;
+  /** arrivals already on frequency */
+  inbound: number;
+  weather: string;
+  metar: string;
+  atis: string;
+  traffic: GameSettings['traffic'];
+  vip: VipBrief | null;
   crew: { name: string; position: string }[];
 }
 
@@ -243,7 +285,16 @@ export function briefingScreen(cfg: AirportConfig, s: GameSettings, info: Briefi
   el.className = 'screen dim';
   const phon: Record<string, string> = { A: 'ALFA', B: 'BRAVO', C: 'CHARLIE', D: 'DELTA', E: 'ECHO', F: 'FOXTROT', G: 'GOLF', H: 'HOTEL', I: 'INDIA', J: 'JULIETT', K: 'KILO', L: 'LIMA', M: 'MIKE', N: 'NOVEMBER', O: 'OSCAR', P: 'PAPA', Q: 'QUEBEC', R: 'ROMEO', S: 'SIERRA', T: 'TANGO', U: 'UNIFORM', V: 'VICTOR', W: 'WHISKEY', X: 'XRAY', Y: 'YANKEE', Z: 'ZULU' };
   const w = cfg.wind;
-  const atis = `<b>${cfg.facility.toUpperCase()} INFORMATION ${phon[cfg.atis] ?? cfg.atis}</b>. ${zuluText(info.clockMs).replace('Z', ' ZULU')}. WIND ${String(w.dir).padStart(3, '0')} AT ${w.kt}${w.gust ? ` GUST ${w.gust}` : ''}. VISIBILITY 10. ${cfg.sky.toUpperCase()}. TEMPERATURE ${cfg.tempC}, DEWPOINT ${cfg.dewC}. ALTIMETER ${cfg.altimeter.toFixed(2)}. ILS RUNWAY ${cfg.arrRunways.join(' AND ')} APPROACH IN USE. DEPARTING RUNWAY ${cfg.depRunways.join(' AND ')}. ADVISE ON INITIAL CONTACT YOU HAVE INFORMATION ${phon[cfg.atis] ?? cfg.atis}.`;
+  const code = phon[info.atis] ?? info.atis;
+  const vis = /^(\d+)SM/.exec(info.metar)?.[1] ?? '10';
+  const sky = info.metar.replace(/^\S+\s*/, '').replace(/-RA/, 'LIGHT RAIN').replace(/\bRA\b/, 'RAIN').replace(/\bBR\b/, 'MIST').replace(/FEW(\d{3})/, (_, h) => `FEW CLOUDS AT ${Number(h) * 100}`).replace(/SCT(\d{3})/, (_, h) => `SCATTERED ${Number(h) * 100}`).replace(/BKN(\d{3})/, (_, h) => `CEILING ${Number(h) * 100} BROKEN`).replace(/OVC(\d{3})/g, (_, h) => `${Number(h) * 100} OVERCAST`);
+  const vipNote = info.vip ? ` VIP MOVEMENT IN PROGRESS. EXPECT DEPARTURE DELAYS.` : '';
+  const atis = `<b>${cfg.facility.toUpperCase()} INFORMATION ${code}</b>. ${zuluText(info.clockMs).replace('Z', ' ZULU')}. WIND ${String(w.dir).padStart(3, '0')} AT ${w.kt}${w.gust ? ` GUST ${w.gust}` : ''}. VISIBILITY ${vis}. ${sky}. TEMPERATURE ${cfg.tempC}, DEWPOINT ${cfg.dewC}. ALTIMETER ${cfg.altimeter.toFixed(2)}. ILS RUNWAY ${cfg.arrRunways.join(' AND ')} APPROACH IN USE. DEPARTING RUNWAY ${cfg.depRunways.join(' AND ')}.${vipNote} ADVISE ON INITIAL CONTACT YOU HAVE INFORMATION ${code}.`;
+  const at = (sec: number) => zuluText(info.clockMs + sec * 1000);
+  const vip = info.vip
+    ? `<div class="vip-brief">${ICON.crown}<div><b>VIP movement: ${escapeHtml(info.vip.tel)}</b> (${escapeHtml(info.vip.typeName)}) with ${escapeHtml(info.vip.who)} lands runway ${info.vip.runway} at about ${at(info.vip.tLand)}. Departure ground stop from ${at(info.vip.tStop)} until it is clear of the runway. Approach is holding a gap in the arrivals. It parks on a remote stand${/^R\d+$/.test(info.vip.stand) ? '' : ` (${escapeHtml(info.vip.stand)})`}, where the motorcade will be waiting.</div></div>`
+    : '';
+  const trafficWord = { light: 'Light', normal: 'Normal', busy: 'Busy', holiday: 'Holiday weekend' }[info.traffic];
   const posName = (p: string) => (p === 'TWR' ? 'Local' : p === 'GND' ? 'Ground' : p === 'CD' ? 'Clearance' : p);
   el.innerHTML = `
     <div class="dialog">
@@ -251,10 +302,12 @@ export function briefingScreen(cfg: AirportConfig, s: GameSettings, info: Briefi
       <h2>${escapeHtml(cfg.facility)} Tower · ${cfg.icao}</h2>
       <p class="lead">${escapeHtml(cfg.name)}. Equipment: STARS tower display, ASDE-X surface surveillance and electronic strips are all in service.</p>
       <div class="atis">${atis}</div>
+      ${vip}
       <div class="brief-grid">
         <div><h4>Runways</h4>Arrivals ${cfg.arrRunways.join(', ')}<br>Departures ${cfg.depRunways.join(', ')}</div>
         <div><h4>You are working</h4>${s.positions.map((p) => `<i class="pos" style="--c:${POS_COLOR[p]}">${p === 'TWR' ? 'LC' : p}</i>${posName(p)}`).join('<br>')}</div>
-        <div><h4>Traffic</h4>${info.departures} departures on the board<br>${info.arrivals} arrivals inbound</div>
+        <div><h4>Traffic · ${trafficWord}</h4>${info.departures} departures on the board<br>${info.arrivals} arrivals expected this shift${info.inbound ? `, ${info.inbound} already inbound` : ''}</div>
+        <div><h4>Weather</h4>${escapeHtml(info.weather[0].toUpperCase() + info.weather.slice(1))}${s.weather === 'dynamic' ? '<br>Changing during the shift' : ''}</div>
         <div><h4>Crew</h4>${info.crew.map((c) => `${escapeHtml(c.name)} · ${escapeHtml(posName(c.position))}`).join('<br>') || 'Just you'}</div>
       </div>
       <ul class="howto">
@@ -263,6 +316,7 @@ export function briefingScreen(cfg: AirportConfig, s: GameSettings, info: Briefi
         <li><span class="n">3</span><span><b>Swipe to look around.</b> Look down, or tap <b>Console</b>, for radar, strips and the surface map. Tap a screen to lean in; tap a target or a strip to select it.</span></li>
         <li><span class="n">4</span><span><b>Binoculars</b> bring distant traffic close. Tap an aircraft out of the window to select it.</span></li>
         <li><span class="n">5</span><span><b>Listen to readbacks.</b> If a pilot reads one back wrong, tap <b>Correct readback</b>.</span></li>
+        <li><span class="n">6</span><span><b>Birds by a runway</b> show up as an amber chip: tap it to send the wildlife patrol, and give pilots a <b>Bird advisory</b> until they're gone.</span></li>
       </ul>
       <div class="actions"><button type="button" class="btn-gold go-btn">${ICON.crown}<span>I have the position</span></button></div>
     </div>`;
@@ -278,6 +332,7 @@ export interface PauseHandlers {
   quit(): void;
   voice(on: boolean): void;
   labels(on: boolean): void;
+  view(k: 'invertLook' | 'taxiPaths' | 'gateLabels', v: boolean | string): void;
   gyro?: GyroSwitch;
 }
 
@@ -291,7 +346,10 @@ export function pauseScreen(s: GameSettings, h: PauseHandlers): HTMLElement {
       <div class="pause-list">
         <div class="row"><span>Radio voices</span>${seg('voice', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Off' }], s.voice ? 'on' : 'off')}</div>
         <div class="row"><span>Aircraft tags</span>${seg('labels', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Off' }], s.labels ? 'on' : 'off')}</div>
+        <div class="row"><span>Swipe to look</span>${seg('invertLook', [{ v: 'off', label: 'Standard' }, { v: 'on', label: 'Inverted' }], s.invertLook ? 'on' : 'off')}</div>
         ${h.gyro?.supported ? `<div class="row"><span>Gyro look</span>${seg('gyro', [{ v: 'off', label: 'Off' }, { v: 'on', label: 'On' }], s.gyro ? 'on' : 'off')}</div><p class="gyro-note"></p>` : ''}
+        <div class="row"><span>Taxi routes</span>${seg('taxiPaths', [{ v: 'off', label: 'Off' }, { v: 'selected', label: 'Selected' }, { v: 'all', label: 'All' }], s.taxiPaths)}</div>
+        <div class="row"><span>Gate labels</span>${seg('gateLabels', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Off' }], s.gateLabels ? 'on' : 'off')}</div>
       </div>
       <div class="actions">
         <button type="button" class="btn-ghost quit">Quit to menu</button>
@@ -310,8 +368,11 @@ export function pauseScreen(s: GameSettings, h: PauseHandlers): HTMLElement {
       if (!b) return;
       sg.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
       const on = b.dataset.v === 'on';
-      if (sg.dataset.name === 'voice') h.voice(on);
-      else h.labels(on);
+      const name = sg.dataset.name;
+      if (name === 'voice') h.voice(on);
+      else if (name === 'labels') h.labels(on);
+      else if (name === 'invertLook' || name === 'gateLabels') h.view(name, on);
+      else if (name === 'taxiPaths') h.view(name, b.dataset.v!);
     });
   });
   el.querySelector('.resume')!.addEventListener('click', () => h.resume());

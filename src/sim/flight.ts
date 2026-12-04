@@ -127,6 +127,14 @@ export class Flight {
   autoAt = 0;
   /** score bookkeeping */
   handedOff = false;
+  /** a head of state or similar: sterile runway, ground stop, remote ramp */
+  vip = false;
+  /** declared an emergency (e.g. coming back after a bird strike) */
+  emergency = false;
+  /** hit birds this flight */
+  birdStrike = false;
+  /** rejected takeoff in progress */
+  abort = false;
 
   // --- kinematics (ground: x,z = main gear; nx,nz = nose gear)
   x = 0;

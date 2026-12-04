@@ -8,7 +8,7 @@
 // Taps on a screen come back as UV coordinates and are resolved here.
 
 import * as THREE from 'three';
-import type { Flight, Sim } from '../sim/sim';
+import type { ArrivalSlot, Flight, Sim } from '../sim/sim';
 import type { World } from '../render/world';
 import type { TerrainPatchData } from '../data/types';
 import { FT, KT, NM } from '../core/math';
@@ -247,6 +247,8 @@ export class RadarScope extends Display {
       const wants = awaiting(sim, f);
       let col = f.isDep ? '#7fe3ff' : '#e8f2e8';
       if (!sim.isPlayer('TWR') || f.freq !== 'TWR') col = f.isDep ? '#5fb7d4' : '#6fdc8c';
+      if (f.vip) col = '#ffd700';
+      if (f.emergency) col = blink ? '#ff5a5f' : '#ff9a9a';
       if (wants && blink) col = '#ffb020';
       if (sel) col = '#ffd36b';
       // history
@@ -292,7 +294,9 @@ export class RadarScope extends Display {
     // header
     const osm = this.world.bundle.osm;
     this.text(`${zuluText(this.world.clockMs)}  ${(cfg.altimeter).toFixed(2)}`, 18, 32, '#d9e3ea', `bold 22px ${MONO}`);
-    this.text(`ATIS ${cfg.atis}   ${String(cfg.wind.dir).padStart(3, '0')}/${String(cfg.wind.kt).padStart(2, '0')}${cfg.wind.gust ? 'G' + cfg.wind.gust : ''}`, 18, 60, '#9fb2c2', `20px ${MONO}`);
+    this.text(`ATIS ${this.sim.atis}   ${String(cfg.wind.dir).padStart(3, '0')}/${String(cfg.wind.kt).padStart(2, '0')}${cfg.wind.gust ? 'G' + cfg.wind.gust : ''}`, 18, 60, '#9fb2c2', `20px ${MONO}`);
+    const birds = this.sim.wildlife.atisNote();
+    this.text(`${this.sim.weather.metar()}${birds ? `  ${birds}` : ''}`, 18, 86, birds ? '#ffb020' : '#8aa0b3', `18px ${MONO}`);
     this.text(`${osm.icao} TDW`, 18, H - 18, '#5d7184', `18px ${MONO}`);
     this.text(`RNG ${this.rangeNm}`, W - 168, 34, '#d9e3ea', `bold 22px ${MONO}`, 'right');
     this.button('−', W - 150, 10, 60, 40, 'rng-');
@@ -405,26 +409,54 @@ export class StripBay extends Display {
     g.fillStyle = '#1b2026';
     g.fillRect(0, 0, W, H);
     const { deps, arrs } = this.lists();
+    const soon = this.sim.upcoming();
     const colW = (W - 36) / 2;
     const top = 58;
     const sh = 60;
     const gap = 6;
     const blink = Math.floor(t * 2.5) % 2 === 0;
-    const col = (title: string, list: Flight[], x: number, dep: boolean) => {
+    const col = (title: string, list: Flight[], x: number, dep: boolean, pending: ArrivalSlot[] = []) => {
       g.fillStyle = '#262d35';
       g.fillRect(x, 8, colW, 42);
       this.text(`${title}`, x + 12, 37, '#dfe7ee', `bold 22px ${SANS}`);
-      this.text(String(list.length), x + colW - 12, 37, '#8fa3b8', `bold 22px ${SANS}`, 'right');
+      this.text(String(list.length + pending.length), x + colW - 12, 37, '#8fa3b8', `bold 22px ${SANS}`, 'right');
       const max = Math.floor((H - top - 8) / (sh + gap));
       list.slice(0, max).forEach((f, i) => {
         const y = top + i * (sh + gap);
         this.strip(f, x, y, colW, sh, dep, f === selected, blink);
       });
-      if (list.length > max) this.text(`+${list.length - max} more`, x + colW / 2, H - 6, '#8fa3b8', `16px ${SANS}`, 'center');
+      // inbound strips posted ahead of time, still with approach control
+      pending.slice(0, Math.max(0, max - list.length)).forEach((sl, i) => this.pendingStrip(sl, x, top + (list.length + i) * (sh + gap), colW, sh));
+      const total = list.length + pending.length;
+      if (total > max) this.text(`+${total - max} more`, x + colW / 2, H - 6, '#8fa3b8', `16px ${SANS}`, 'center');
     };
     col('DEPARTURES', deps, 12, true);
-    col('ARRIVALS', arrs, 24 + colW, false);
+    col('ARRIVALS', arrs, 24 + colW, false, soon);
     this.texture.needsUpdate = true;
+  }
+
+  /** An arrival approach has told us about: pale, with its estimate over the threshold. */
+  private pendingStrip(sl: ArrivalSlot, x: number, y: number, w: number, h: number) {
+    const g = this.g;
+    g.fillStyle = '#b9ad8a';
+    g.beginPath();
+    g.roundRect(x, y, w, h, 4);
+    g.fill();
+    g.fillStyle = POS_COLOR.APP ?? '#5d6b79';
+    g.fillRect(x, y, 9, h);
+    const ink = '#2a2f35';
+    this.text(sl.callsign?.cs ?? '', x + 18, y + 26, ink, `bold 23px ${MONO}`);
+    this.text(typeWake(sl), x + 18, y + 50, '#4a525b', `17px ${MONO}`);
+    this.text(`${sl.end.id}  ${sl.origin ?? ''}`, x + 168, y + 26, ink, `bold 18px ${MONO}`);
+    const mins = Math.max(0, Math.round((sl.tThr - this.sim.time) / 60));
+    const bw = 150;
+    const bx = x + w - bw - 8;
+    g.fillStyle = 'rgba(17,22,27,0.1)';
+    g.beginPath();
+    g.roundRect(bx, y + 8, bw, h - 16, 4);
+    g.fill();
+    this.text(`ETA ${mins} MIN`, bx + bw / 2, y + 30, ink, `bold 16px ${SANS}`, 'center');
+    this.text('APP', bx + bw / 2, y + 48, '#4a525b', `14px ${MONO}`, 'center');
   }
 
   private strip(f: Flight, x: number, y: number, w: number, h: number, dep: boolean, sel: boolean, blink: boolean) {
@@ -442,6 +474,19 @@ export class StripBay extends Display {
     const ink = '#11161b';
     this.text(f.cs, x + 18, y + 26, ink, `bold 23px ${MONO}`);
     this.text(typeWake(f), x + 18, y + 50, '#39434d', `17px ${MONO}`);
+    if (f.vip || f.emergency) {
+      // a flag after the type: the VIP, or an aircraft in trouble
+      const label = f.vip ? 'VIP' : 'EMERG';
+      g.font = `17px ${MONO}`;
+      const bx0 = x + 18 + g.measureText(typeWake(f)).width + 8;
+      g.font = `bold 13px ${SANS}`;
+      const bw0 = g.measureText(label).width + 12;
+      g.fillStyle = f.vip ? '#b8860b' : '#d23b3b';
+      g.beginPath();
+      g.roundRect(bx0, y + 36, bw0, 19, 4);
+      g.fill();
+      this.text(label, bx0 + bw0 / 2, y + 50, '#fff', `bold 13px ${SANS}`, 'center');
+    }
     const rwy = f.rwyEnd?.id ?? '';
     const stand = f.stand ? (f.stand.kind === 'gate' ? f.stand.ref : 'RAMP') : '';
     if (dep) {
@@ -665,6 +710,42 @@ export class SurfaceMap extends Display {
     g.drawImage(this.base, 0, 0);
     const blink = Math.floor(t * 2.5) % 2 === 0;
 
+    // runways closed for a sweep: a red cross at each end
+    for (const [r] of sim.wildlife.closures) {
+      if (!sim.wildlife.closed(r)) continue;
+      for (const e of [r.a, r.b]) {
+        const [X, Y] = this.px(e.x + e.ux * 120, e.z + e.uz * 120);
+        g.strokeStyle = blink ? '#ff4d4d' : '#b83232';
+        g.lineWidth = 4;
+        g.beginPath();
+        g.moveTo(X - 11, Y - 11);
+        g.lineTo(X + 11, Y + 11);
+        g.moveTo(X + 11, Y - 11);
+        g.lineTo(X - 11, Y + 11);
+        g.stroke();
+      }
+      const [cx, cy] = this.px(r.cx, r.cz);
+      this.text(`${r.ref} CLOSED`, cx, cy - 10, '#ff6b6b', `bold 16px ${MONO}`, 'center');
+    }
+    // birds reported on the field, and the operations trucks
+    for (const fl of sim.wildlife.hazards()) {
+      const [X, Y] = this.px(fl.x, fl.z);
+      g.strokeStyle = '#ffb020';
+      g.lineWidth = 2;
+      g.setLineDash([5, 4]);
+      g.beginPath();
+      g.arc(X, Y, Math.max(12, fl.r * this.s * 1.4), 0, Math.PI * 2);
+      g.stroke();
+      g.setLineDash([]);
+      this.text('BIRDS', X, Y + 5, '#ffb020', `bold 14px ${MONO}`, 'center');
+    }
+    for (const v of sim.wildlife.vehicles) {
+      const [X, Y] = this.px(v.x, v.z);
+      g.fillStyle = blink ? '#ffcc33' : '#d99a00';
+      g.fillRect(X - 5, Y - 5, 10, 10);
+      this.text(v.kind === 'sweep' ? 'SWEEP' : 'OPS', X + 9, Y - 7, '#ffcc33', `bold 13px ${MONO}`);
+    }
+
     // aircraft holding short: red stop bar across their hold line
     for (const f of sim.flights) {
       if (!f.holdingFor || f.stage === 'static') continue;
@@ -688,6 +769,8 @@ export class SurfaceMap extends Display {
       const wants = awaiting(sim, f);
       const idle = f.stage === 'static' || f.stage === 'parked' || f.stage === 'arrived' || (f.stage === 'cleared' && !wants);
       let col = idle ? '#59636e' : f.isDep ? '#7fe3ff' : '#ffe27a';
+      if (f.vip) col = '#ffd700';
+      if (f.emergency && !idle) col = blink ? '#ff5a5f' : '#ff9a9a';
       if (wants && blink) col = '#ffb020';
       if (sel) col = '#ffd36b';
       this.plane(X, Y, this.scrHdg(p.hdg), Math.max(idle ? 7 : 11, f.type.length * this.s), Math.max(idle ? 6 : 10, f.type.span * this.s), col);
@@ -715,7 +798,7 @@ export class SurfaceMap extends Display {
     g.fillRect(0, 0, W, this.top - 6);
     const osm = this.world.bundle.osm;
     const flow = `ARR ${cfg.arrRunways.join(' ')}   DEP ${cfg.depRunways.join(' ')}`;
-    this.text(`${osm.icao}  ATIS ${cfg.atis}   WIND ${String(cfg.wind.dir).padStart(3, '0')}/${String(cfg.wind.kt).padStart(2, '0')}${cfg.wind.gust ? 'G' + cfg.wind.gust : ''}   A${Math.round(cfg.altimeter * 100)}   ${flow}`, 14, 31, '#dfe7ee', `bold 19px ${MONO}`);
+    this.text(`${osm.icao}  ATIS ${this.sim.atis}   WIND ${String(cfg.wind.dir).padStart(3, '0')}/${String(cfg.wind.kt).padStart(2, '0')}${cfg.wind.gust ? 'G' + cfg.wind.gust : ''}   A${Math.round(cfg.altimeter * 100)}   ${flow}`, 14, 31, '#dfe7ee', `bold 19px ${MONO}`);
     this.text(`${clockText(this.world.clockMs, cfg.utcOffset)}L  ${zuluText(this.world.clockMs)}`, W - 14, 31, '#9fb2c2', `bold 19px ${MONO}`, 'right');
     this.texture.needsUpdate = true;
   }

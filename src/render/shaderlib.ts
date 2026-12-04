@@ -34,13 +34,23 @@ export const LIGHT_GLSL = /* glsl */ `
   uniform vec3 uSunColor;
   uniform vec3 uAmbient;
   uniform float uNight;
+  // rain: 0 dry .. 1 soaked; the sky colour a wet surface mirrors
+  uniform float uWet;
+  uniform vec3 uSkyRefl;
   vec3 lightFlat(vec3 albedo, vec3 V, float gloss) {
     float dayK = clamp(uSunDir.y * 4.0 + 0.2, 0.0, 1.0);
+    // wet pavement is darker, with a sheen of sky and a tighter sun glint
+    albedo *= 1.0 - 0.3 * uWet;
     vec3 col = albedo * (uSunColor * 0.92 * dayK + uAmbient * 0.3);
-    if (gloss > 0.0) {
-      vec3 R = reflect(-V, vec3(0.0, 1.0, 0.0));
-      float sp = pow(max(dot(R, uSunDir), 0.0), 48.0);
-      col += uSunColor * sp * gloss * dayK;
+    vec3 R = reflect(-V, vec3(0.0, 1.0, 0.0));
+    float g = gloss + uWet * 0.45;
+    if (g > 0.0) {
+      float sp = pow(max(dot(R, uSunDir), 0.0), mix(48.0, 260.0, uWet));
+      col += uSunColor * sp * g * dayK;
+    }
+    if (uWet > 0.0) {
+      float fres = 0.04 + 0.96 * pow(1.0 - clamp(V.y, 0.0, 1.0), 5.0);
+      col += uSkyRefl * fres * uWet * 0.42;
     }
     return col;
   }

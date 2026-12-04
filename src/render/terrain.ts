@@ -68,6 +68,7 @@ const terrainFrag = /* glsl */ `
   uniform vec3 uAmbient;
   uniform float uTime;
   uniform float uNight;
+  uniform float uWet;
   uniform float uDetail;
   varying vec2 vUv;
   varying vec3 vWorld;
@@ -134,6 +135,8 @@ const terrainFrag = /* glsl */ `
       land += vec3(1.0, 0.74, 0.46) * urban * lightK * 9.0 * uNight * farK;
     }
 
+    // rain soaks the grass a shade darker
+    land *= 1.0 - 0.16 * uWet;
     // water
     vec3 col = land;
     if (wm > 0.02) {
@@ -148,6 +151,12 @@ const terrainFrag = /* glsl */ `
       vec3 water = mix(body, skyR, fres) + uSunColor * spec;
       col = mix(land, water, smoothstep(0.02, 0.6, wm));
     }
+    // aerial perspective: far country takes on the colour of the sky at the
+    // horizon (blue-grey by day, pink at dawn and dusk), so the skyline reads
+    // as distance instead of a dark band, and a low sun hazes it more
+    float lowSun = 1.0 - clamp(uSunDir.y * 6.0, 0.0, 1.0);
+    float aer = smoothstep(1500.0, 28000.0, dist) * (0.3 + 0.2 * lowSun) * (1.0 - uNight * 0.85);
+    col = mix(col, uHorizonColor * 0.85, aer);
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -189,6 +198,7 @@ export class Terrain {
           uAmbient: env.uniforms.uAmbient,
           uTime: env.uniforms.uTime,
           uNight: env.uniforms.uNight,
+          uWet: env.uniforms.uWet,
         },
         vertexShader: terrainVert,
         fragmentShader: terrainFrag,

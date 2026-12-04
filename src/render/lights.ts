@@ -70,8 +70,8 @@ const vert = /* glsl */ `
     // The sprite holds a bright core plus its halo. Distant lamps keep a
     // readable 3 px dot with a flatter profile and fade gently instead of
     // shrinking away; close ones stop growing so they never balloon into glare.
-    float size = clamp(px * 3.0, 3.0, 30.0);
-    vSharp = mix(1.6, 9.0, smoothstep(3.0, 12.0, size));
+    float size = clamp(px * 2.2, 2.5, 15.0);
+    vSharp = mix(1.8, 10.0, smoothstep(3.0, 10.0, size));
     // atmospheric extinction (about 55% left at 18 km)
     vAlpha = vis * k * clamp(px / 1.1, 0.3, 1.0) * uGain * exp(-dist / 30000.0);
     vColor = color;
@@ -93,7 +93,7 @@ const frag = /* glsl */ `
     if (r2 > 1.0) discard;
     float core = exp(-r2 * vSharp);
     float halo = exp(-r2 * 3.0) * 0.22 * (1.0 - r2);
-    float a = (core * 1.4 + halo) * vAlpha;
+    float a = (core * 1.1 + halo * 0.7) * vAlpha;
     gl_FragColor = vec4(vColor * a, 1.0);
   }
 `;

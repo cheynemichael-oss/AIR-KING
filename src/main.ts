@@ -39,14 +39,35 @@ const DEFAULTS: Settings = {
   voice: true,
   labels: true,
   gyro: false,
+  invertLook: false,
+  traffic: 'normal',
+  weather: 'sunny',
+  vipChance: 25,
+  taxiPaths: 'all',
+  gateLabels: true,
 };
+
+/** Settings saved by an older build: fill in or convert what changed. */
+function migrate(s: Settings): Settings {
+  const tp = s.taxiPaths as unknown;
+  if (tp === true) s.taxiPaths = 'all';
+  else if (tp === false) s.taxiPaths = 'off';
+  else if (tp !== 'off' && tp !== 'selected' && tp !== 'all') s.taxiPaths = 'all';
+  if (!['light', 'normal', 'busy', 'holiday'].includes(s.traffic)) s.traffic = 'normal';
+  if (!['sunny', 'cloudy', 'rainy', 'dynamic'].includes(s.weather)) s.weather = 'sunny';
+  if (!['morning', 'afternoon', 'sunset', 'night'].includes(s.timeOfDay)) s.timeOfDay = 'afternoon';
+  if (typeof s.invertLook !== 'boolean') s.invertLook = false;
+  if (typeof s.gateLabels !== 'boolean') s.gateLabels = true;
+  if (s.vipChance !== 'random' && !(typeof s.vipChance === 'number' && s.vipChance >= 0 && s.vipChance <= 100)) s.vipChance = 25;
+  return s;
+}
 
 class App {
   private ui = document.getElementById('ui')!;
   private audio = new CabAudio();
   private game: Game | null = null;
   private overlay: HTMLElement | null = null;
-  private settings: Settings = store.get('airking.settings', DEFAULTS);
+  private settings: Settings = migrate(store.get('airking.settings', DEFAULTS));
   private best: Best = store.get<Best>('airking.best', {});
   /** phone motion look; lives across shifts so iOS asks only once */
   private gyro = new GyroLook();
@@ -71,10 +92,16 @@ class App {
     // deep links for testing: ?d=hard&t=night&auto=1
     const d = params.get('d') as Difficulty | null;
     if (d && AIRPORT_CONFIGS[d]) this.settings.difficulty = d;
-    const t = params.get('t');
-    if (t) this.settings.timeOfDay = t as Settings['timeOfDay'];
+    const t = params.get('t') === 'day' ? 'afternoon' : params.get('t');
+    if (t === 'morning' || t === 'afternoon' || t === 'sunset' || t === 'night') this.settings.timeOfDay = t;
     const q = params.get('q');
     if (q) this.settings.quality = q as Settings['quality'];
+    const w = params.get('w');
+    if (w === 'sunny' || w === 'cloudy' || w === 'rainy' || w === 'dynamic') this.settings.weather = w;
+    const tr = params.get('tr');
+    if (tr === 'light' || tr === 'normal' || tr === 'busy' || tr === 'holiday') this.settings.traffic = tr;
+    const vip = params.get('vip');
+    if (vip) this.settings.vipChance = vip === 'random' ? 'random' : Math.max(0, Math.min(100, Number(vip) || 0));
     if (params.get('auto')) void this.start(this.settings, Number(params.get('seed') ?? 0) || undefined, params.get('brief') !== '0');
     else this.title();
   }
@@ -177,6 +204,11 @@ class App {
         labels: (on) => {
           g.settings.labels = on;
           this.settings.labels = on;
+          store.set('airking.settings', this.settings);
+        },
+        view: (k, v) => {
+          g.setView(k, v);
+          (this.settings as unknown as Record<string, unknown>)[k] = v;
           store.set('airking.settings', this.settings);
         },
         gyro: this.gyroSwitch,

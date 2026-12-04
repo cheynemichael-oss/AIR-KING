@@ -267,6 +267,7 @@ export class Buildings {
         metalness: s === 'glass' ? 0.55 : s === 'hangar' ? 0.35 : 0.05,
       });
       tex.map.anisotropy = 8;
+      tex.emissive.anisotropy = 8;
       this.facadeMats.push(mat);
       const mesh = new THREE.Mesh(mk(buf), mat);
       mesh.name = `buildings_${s}`;
@@ -295,7 +296,7 @@ export class Buildings {
 
   update(time: number, night: number, camera: THREE.PerspectiveCamera, viewportH: number) {
     this.lights.update(time, night, camera, viewportH);
-    const k = Math.max(0, night - 0.05) * 0.6;
+    const k = Math.max(0, night - 0.05) * 0.38;
     for (const m of this.facadeMats) m.emissiveIntensity = k;
   }
 }

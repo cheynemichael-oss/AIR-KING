@@ -15,8 +15,24 @@ import { Path } from './path';
 import { Flight, type Freq, type Pos, type Request, type Stage } from './flight';
 import * as say from './say';
 import type { Tx } from './say';
+import { Weather, type Forecast } from './weather';
+import { Wildlife } from './wildlife';
+import { VipMovement, type VipBrief } from './vip';
 
 export type { Flight, Pos, Freq, Stage };
+
+export type TrafficLevel = 'light' | 'normal' | 'busy' | 'holiday';
+
+/**
+ * Demand on top of the airport's own rate. A holiday weekend runs heavy and
+ * comes in waves, like a hub's arrival and departure banks.
+ */
+export const TRAFFIC: Record<TrafficLevel, { scale: number; extra: number; waves: boolean }> = {
+  light: { scale: 0.65, extra: -1, waves: false },
+  normal: { scale: 1, extra: 0, waves: false },
+  busy: { scale: 1.35, extra: 1, waves: false },
+  holiday: { scale: 1.7, extra: 2, waves: true },
+};
 
 export interface SimOptions {
   playerPositions: Pos[];
@@ -25,6 +41,10 @@ export interface SimOptions {
   seed: number;
   /** probability of a readback error on a readback-worthy instruction */
   readbackErrors: number;
+  traffic: TrafficLevel;
+  forecast: Forecast;
+  /** percent chance of a VIP arrival this shift, or 'random' */
+  vipChance: number | 'random';
 }
 
 export type AlertLevel = 'info' | 'good' | 'warn' | 'bad';
@@ -69,14 +89,22 @@ const LIFTOFF = 1.05;
 const PARKED = new Set<Stage>(['static', 'parked', 'reqClearance', 'cleared', 'reqPush', 'arrived']);
 const GRACE = { easy: 30, medium: 25, hard: 20 };
 
-interface ArrivalSlot {
+/** An arrival approach control has told the tower about, before it is on frequency. */
+export interface ArrivalSlot {
   tSpawn: number;
+  /** planned time over the threshold */
   tThr: number;
   end: RunwayEnd;
   entry: TrafficEntry;
   type: AircraftType;
   side: number;
   callsign?: { cs: string; tel: Tx; airline: Airline | null };
+  origin?: string;
+  /** parking already held for it (VIP remote ramp) */
+  stand?: Stand;
+  vip?: boolean;
+  /** coming back with a problem: priority */
+  emergency?: boolean;
 }
 
 export class Sim {
@@ -93,7 +121,14 @@ export class Sim {
   readonly depEnds: RunwayEnd[];
   readonly activeRunways: Set<Runway>;
   selected: Flight | null = null;
-  private slots: ArrivalSlot[] = [];
+  readonly weather: Weather;
+  /** current ATIS code letter; it moves on when the weather turns */
+  atis: string;
+  /** birds on the field, the patrol, runway sweeps */
+  readonly wildlife: Wildlife;
+  /** a head of state arriving this shift (null: none) */
+  readonly vip: VipMovement | null;
+  slots: ArrivalSlot[] = [];
   private radioQ: { at: number; ev: SimEvent & { type: 'radio' }; dur: number; then?: () => void }[] = [];
   private busy = new Map<string, number>();
   private lastDeparture = new Map<Runway, { wake: AircraftType['wake']; t: number; cs: string }>();
@@ -109,12 +144,46 @@ export class Sim {
     this.opts = opts;
     this.rng = new Rng(opts.seed);
     this.shiftEnd = opts.shiftMinutes * 60;
+    this.weather = new Weather(opts.forecast, this.shiftEnd, new Rng(opts.seed ^ 0x5eed));
+    this.atis = cfg.atis;
     this.wind = { ...cfg.wind };
     this.arrEnds = cfg.arrRunways.map((id) => model.ends.get(id)).filter((e): e is RunwayEnd => !!e);
     this.depEnds = cfg.depRunways.map((id) => model.ends.get(id)).filter((e): e is RunwayEnd => !!e);
     this.activeRunways = new Set([...this.arrEnds, ...this.depEnds].map((e) => e.rwy));
     this.buildSchedule();
     this.seedScenario();
+    this.wildlife = new Wildlife(this, new Rng(opts.seed ^ 0xb12d));
+    this.vip = VipMovement.plan(this, opts.vipChance, new Rng(opts.seed ^ 0x71f));
+  }
+
+  vipBrief(): VipBrief | null {
+    return this.vip?.brief() ?? null;
+  }
+
+  /** A remote ramp that can take a VIP aircraft, as far from the gates as possible. */
+  vipStand(t: AircraftType): Stand | null {
+    const ok = this.model.stands.filter((st) => this.fits(st, t));
+    if (!ok.length) return null;
+    const gates = this.model.stands.filter((st) => st.kind === 'gate');
+    const gx = gates.reduce((a, st) => a + st.gx, 0) / Math.max(1, gates.length);
+    const gz = gates.reduce((a, st) => a + st.gz, 0) / Math.max(1, gates.length);
+    const ramps = ok.filter((st) => st.kind === 'ramp');
+    const list = ramps.length ? ramps : ok;
+    return list.reduce((b, st) => (dist(st.gx, st.gz, gx, gz) > dist(b.gx, b.gz, gx, gz) ? st : b));
+  }
+
+  /** A departure with a problem comes back to land, ahead of the stream. */
+  scheduleReturn(f: Flight) {
+    const entry: TrafficEntry = { w: 1, airline: f.airline?.code, types: [f.type.icao], dests: [this.cfg.icao] };
+    const end = this.arrEnds.find((e) => !this.wildlife.closed(e.rwy)) ?? this.arrEnds[0];
+    if (!end) return;
+    const t = this.time + 60;
+    const tThr = t + this.timeToThreshold(f.type);
+    // everything due around then waits a little longer
+    for (const sl of this.slots) if (sl.end === end && Math.abs(sl.tThr - tThr) < 100) sl.tThr = tThr + 100;
+    this.slots.push({ tSpawn: t, tThr, end, entry, type: f.type, side: this.rng.chance(0.5) ? 1 : -1, callsign: { cs: f.cs, tel: f.tel, airline: f.airline }, origin: this.cfg.icao, emergency: true });
+    this.sequence(new Map());
+    this.alert('warn', `${f.cs} is declaring an emergency and returning to land runway ${end.id}.`, f);
   }
 
   // =============================================================== helpers
@@ -207,7 +276,7 @@ export class Sim {
   }
 
   /** Controller transmission (player or crew), heard immediately. */
-  private atcSay(f: Flight | null, pos: Pos, tx: Tx, auto: boolean) {
+  atcSay(f: Flight | null, pos: Pos, tx: Tx, auto: boolean) {
     this.queueRadio(
       { type: 'radio', who: auto ? 'crew' : 'atc', pos, station: this.station(pos), flight: f, text: tx.text, say: tx.say, voice: auto ? 100 + ['CD', 'GND', 'TWR'].indexOf(pos) : -1, player: !auto },
       0,
@@ -217,7 +286,7 @@ export class Sim {
   }
 
   /** Pilot transmission after a reaction delay. */
-  private pilotSay(f: Flight, tx: Tx, delay = 1.2, then?: () => void) {
+  pilotSay(f: Flight, tx: Tx, delay = 1.2, then?: () => void) {
     const pos = f.freq === 'OFF' ? 'GND' : f.freq;
     return this.queueRadio({ type: 'radio', who: 'pilot', pos, station: this.station(pos), flight: f, text: tx.text, say: tx.say, voice: f.voice, player: false }, delay + this.rng.range(0, 0.8), then);
   }
@@ -234,7 +303,7 @@ export class Sim {
     });
   }
 
-  private crewSay(text: string) {
+  crewSay(text: string) {
     this.queueRadio({ type: 'radio', who: 'crew', pos: 'OFF', station: 'Cab', flight: null, text, say: text.replace(/Air King!/, 'Air King,'), voice: 99, player: false }, 0.3, undefined, true);
   }
 
@@ -287,7 +356,7 @@ export class Sim {
     return sids.find((s) => s.dests.includes(dest) && (!end || s.runways.includes(end.id))) ?? sids.find((s) => s.dests.includes(dest)) ?? sids[0];
   }
 
-  private fits(st: Stand, t: AircraftType) {
+  fits(st: Stand, t: AircraftType) {
     if (st.occupant) return false;
     if (t.span > st.maxSpan + 2) return false;
     if (st.kind === 'gate' && t.length > st.depth - 4) return false;
@@ -313,13 +382,13 @@ export class Sim {
     return { ax: J.x, az: J.z, bx: S.x, bz: S.z };
   }
 
-  private occupy(st: Stand, f: Flight) {
+  occupy(st: Stand, f: Flight) {
     st.occupant = f.cs;
     st.occSpan = f.type.span;
     st.occLen = f.type.length;
   }
 
-  private vacate(st: Stand | null) {
+  vacate(st: Stand | null) {
     if (!st) return;
     st.occupant = null;
     st.occSpan = 0;
@@ -339,7 +408,7 @@ export class Sim {
   }
 
   /** Time from a 10 nm base-leg start to the threshold for a type (s). */
-  private timeToThreshold(t: AircraftType): number {
+  timeToThreshold(t: AircraftType): number {
     const key = t.icao;
     const c = this.finalTimeCache.get(key);
     if (c !== undefined) return c;
@@ -364,8 +433,12 @@ export class Sim {
   private buildSchedule() {
     const cfg = this.cfg;
     const shift = this.shiftEnd;
+    const lvl = TRAFFIC[this.opts.traffic];
+    // a holiday rush comes in waves about a quarter of an hour apart
+    const phase = this.rng.range(0, Math.PI * 2);
+    const wave = (t: number) => (lvl.waves ? 1 + 0.5 * Math.sin((Math.PI * 2 * t) / 960 + phase) : 1);
     // --- departures: parked aircraft that will call for clearance during the shift
-    const depRate = cfg.rate * (1 - cfg.arrivalShare);
+    const depRate = cfg.rate * (1 - cfg.arrivalShare) * lvl.scale;
     const depInt = 3600 / depRate;
     let t = 40 + this.rng.range(0, depInt * 0.5);
     const maxDeps = Math.floor(this.model.stands.length * 0.6);
@@ -379,10 +452,12 @@ export class Sim {
         f.tReady = t;
         n++;
       }
-      t += depInt * this.rng.range(0.6, 1.4);
+      t += (depInt / wave(t)) * this.rng.range(0.6, 1.4);
     }
-    // --- arrivals: threshold times per runway, then spaced for wake turbulence / 3 NM
-    const arrRate = cfg.rate * cfg.arrivalShare;
+    // --- arrivals: threshold times per runway, then spaced for wake turbulence / 3 NM.
+    // Callsigns and origins are known from the start, so the strips can be
+    // posted well before each flight is handed over.
+    const arrRate = cfg.rate * cfg.arrivalShare * lvl.scale;
     const arrInt = 3600 / arrRate;
     let tt = 160 + this.rng.range(0, arrInt * 0.4);
     let k = 0;
@@ -390,8 +465,10 @@ export class Sim {
       const entry = this.pickEntry(this.usable(cfg.arrivals));
       const type = this.typeFrom(entry);
       const end = this.arrEnds[k++ % this.arrEnds.length];
-      this.slots.push({ tSpawn: 0, tThr: tt, end, entry, type, side: this.rng.chance(0.5) ? 1 : -1 });
-      tt += arrInt * this.rng.range(0.7, 1.3);
+      const callsign = this.makeCallsign(entry);
+      const origin = this.rng.pick(entry.dests);
+      this.slots.push({ tSpawn: 0, tThr: tt, end, entry, type, side: this.rng.chance(0.5) ? 1 : -1, callsign, origin });
+      tt += (arrInt / wave(tt)) * this.rng.range(0.7, 1.3);
     }
     this.sequence(new Map());
     // --- scenery: parked aircraft at some of the remaining gates, leaving room for the arrivals
@@ -414,7 +491,7 @@ export class Sim {
   }
 
   /** Enforce in-trail spacing at each runway threshold and work out spawn times. */
-  private sequence(last: Map<RunwayEnd, { t: number; type: AircraftType }>) {
+  sequence(last: Map<RunwayEnd, { t: number; type: AircraftType }>) {
     this.slots.sort((a, b) => a.tThr - b.tThr);
     for (const sl of this.slots) {
       const prev = last.get(sl.end);
@@ -497,6 +574,7 @@ export class Sim {
   /** Start-of-shift traffic so the position is live when you plug in. */
   private seedScenario() {
     const diff = this.cfg.difficulty;
+    const extraLoad = TRAFFIC[this.opts.traffic].extra;
     // an arrival already established on final
     const last = new Map<RunwayEnd, { t: number; type: AircraftType }>();
     const first = this.slots.shift();
@@ -504,8 +582,10 @@ export class Sim {
       first.tThr = this.finalTime(first.type, 7.2 * NM);
       this.spawnArrival(first, 7.2 * NM);
       last.set(first.end, { t: first.tThr, type: first.type });
-      // busier fields: the next one is right behind it
-      if (diff !== 'easy' && this.slots.length) this.slots.sort((a, b) => a.tThr - b.tThr)[0].tThr = first.tThr + 20;
+      // busier fields and busier days: more of the sequence is already close in
+      const behind = clamp((diff === 'easy' ? 0 : 1) + extraLoad, 0, 3);
+      this.slots.sort((a, b) => a.tThr - b.tThr);
+      for (let i = 0; i < behind && i < this.slots.length; i++) this.slots[i].tThr = first.tThr + 20 * (i + 1);
       this.sequence(last);
     }
     // extra departures already in the flow (the shift's schedule stays intact)
@@ -518,21 +598,36 @@ export class Sim {
       f.tReady = Infinity;
       return f;
     };
-    const atHold = extra();
-    if (atHold) this.placeAtDepartureHold(atHold);
-    if (diff !== 'easy') {
-      const taxiReady = extra();
-      if (taxiReady) this.placeAfterPush(taxiReady);
+    // one at the runway, one ready to taxi, one ready to push, then early callers
+    const starts: ((f: Flight) => void)[] = [
+      (f) => this.placeAtDepartureHold(f),
+      (f) => this.placeAfterPush(f),
+      (f) => {
+        f.clr.ifr = true;
+        f.stage = 'cleared';
+        f.tTimer = 12;
+        f.freq = 'CD';
+      },
+      (f) => (f.tReady = 25),
+      (f) => (f.tReady = 55),
+    ];
+    const nDep = clamp((diff === 'easy' ? 1 : diff === 'medium' ? 2 : 3) + extraLoad, 1, starts.length);
+    for (let i = 0; i < nDep; i++) {
+      const f = extra();
+      if (!f) break;
+      starts[i](f);
     }
-    if (diff === 'hard') {
-      const pushReady = extra();
-      if (pushReady) {
-        pushReady.clr.ifr = true;
-        pushReady.stage = 'cleared';
-        pushReady.tTimer = 12;
-        pushReady.freq = 'CD';
-      }
-    }
+  }
+
+  /** Arrivals approach control has told us about, soonest first (not yet on frequency). */
+  upcoming(window = 900): ArrivalSlot[] {
+    return this.slots.filter((s) => s.tThr - this.time <= window && s.tThr - 10 <= this.shiftEnd + 120).sort((a, b) => a.tThr - b.tThr);
+  }
+
+  /** Every arrival this shift: on frequency now, or still to come. */
+  expectedArrivals() {
+    const now = this.flights.filter((f) => !f.isDep && (f.stage === 'inbound' || f.stage === 'final' || f.stage === 'goAround')).length;
+    return now + this.slots.filter((s) => s.tThr <= this.shiftEnd).length;
   }
 
   private placeAtDepartureHold(f: Flight) {
@@ -588,10 +683,12 @@ export class Sim {
 
   private spawnArrival(slot: ArrivalSlot, startDist?: number) {
     const cs = slot.callsign ?? this.makeCallsign(slot.entry);
-    const origin = this.rng.pick(slot.entry.dests);
+    const origin = slot.origin ?? this.rng.pick(slot.entry.dests);
     const f = new Flight(cs.cs, cs.tel, slot.type, cs.airline, false, origin, this.rng.int(0, VOICES - 1));
     f.jitter = this.rng.next();
-    this.heavyTel(f);
+    if (slot.vip) f.vip = true;
+    else this.heavyTel(f);
+    if (slot.emergency) f.emergency = true;
     const end = slot.end;
     f.rwyEnd = end;
     f.tThreshold = slot.tThr;
@@ -627,10 +724,10 @@ export class Sim {
     f.tgtSpd = f.spd;
     f.freq = 'APP';
     this.setStage(f, 'inbound');
-    // gate for later
+    // gate for later (a VIP's ramp is already held)
     const ga = !slot.entry.airline;
     const cargo = !!(slot.entry.airline && AIRLINES[slot.entry.airline]?.cargo);
-    const st = this.freeStand(f.type, ga, cargo);
+    const st = slot.stand ?? this.freeStand(f.type, ga, cargo);
     if (st) {
       f.stand = st;
       this.occupy(st, f);
@@ -671,7 +768,7 @@ export class Sim {
     }
   }
 
-  private setStage(f: Flight, s: Stage) {
+  setStage(f: Flight, s: Stage) {
     f.stage = s;
     f.tStage = this.time;
   }
@@ -693,13 +790,20 @@ export class Sim {
 
   private step(dt: number) {
     this.time += dt;
+    this.weather.update(this.time, dt);
+    const turned = this.weather.changed();
+    if (turned) {
+      this.atis = String.fromCharCode(((this.atis.charCodeAt(0) - 65 + 1) % 26) + 65);
+      this.emit({ type: 'alert', level: 'info', text: `Weather: ${this.weather.words()}. ATIS ${this.atis} is current.`, flight: null });
+    }
     // spawns
     while (this.slots.length && this.slots[0].tSpawn <= this.time) {
       const s = this.slots.shift()!;
       if (s.tThr - 10 > this.shiftEnd + 120) continue;
       const left = s.tThr - this.time;
-      // late (seeded or re-sequenced): join the approach established on final
-      if (left < this.timeToThreshold(s.type) - 20) this.spawnArrival(s, clamp(this.distForTime(s.type, left), 4 * NM, 11 * NM));
+      // late (seeded or re-sequenced): join the approach established on final,
+      // as far out as its slot needs so nobody is stacked on top of another
+      if (left < this.timeToThreshold(s.type) - 20) this.spawnArrival(s, clamp(this.distForTime(s.type, left), 4 * NM, 14 * NM));
       else this.spawnArrival(s);
     }
     // radio
@@ -712,6 +816,8 @@ export class Sim {
       }
     }
     for (const f of this.flights) this.stepFlight(f, dt);
+    this.wildlife.step(dt);
+    this.vip?.step();
     this.checkRunways();
     this.checkAirborne();
     this.checkDeadlocks();
@@ -719,6 +825,7 @@ export class Sim {
     this.nags();
     this.flights = this.flights.filter((f) => {
       if (f.stage !== 'gone') return true;
+      this.wildlife.onGone(f);
       if (this.selected === f) this.selected = null;
       this.routeCache.delete(f);
       return false;
@@ -727,6 +834,11 @@ export class Sim {
 
   get over() {
     return this.time >= this.shiftEnd;
+  }
+
+  /** Braking on a wet runway: landings roll further and exit later. */
+  grip() {
+    return 1 - 0.24 * this.weather.state.wet;
   }
 
   // ============================================================ flight logic
@@ -740,7 +852,7 @@ export class Sim {
           f.freq = 'CD';
           this.setStage(f, 'reqClearance');
           const gate = f.stand?.kind === 'gate' ? { text: `gate ${f.stand.ref}`, say: `gate ${this.gateSay(f.stand.ref)}` } : { text: 'on the ramp', say: 'on the ramp' };
-          this.call(f, 'clearance', 'CD', `IFR to ${f.other}`, say.tx(this.station('CD'), f.tel, { text: `IFR to ${this.destName(f.other)}, ${gate.text}, with information ${this.cfg.atis}`, say: `I F R to ${this.destName(f.other)}, ${gate.say}, with information ${say.phonetic(this.cfg.atis)}` }), 0.5);
+          this.call(f, 'clearance', 'CD', `IFR to ${f.other}`, say.tx(this.station('CD'), f.tel, { text: `IFR to ${this.destName(f.other)}, ${gate.text}, with information ${this.atis}`, say: `I F R to ${this.destName(f.other)}, ${gate.say}, with information ${say.phonetic(this.atis)}` }), 0.5);
         }
         return;
       case 'cleared':
@@ -972,7 +1084,7 @@ export class Sim {
   }
 
   /** Build a ground path along a route, with per-edge speed limits and hold marks. */
-  private routeToPath(r: Route, startX?: number, startZ?: number, vMaxKt = 18): { path: Path; holds: { s: number; rwy: string; node: number }[] } {
+  routeToPath(r: Route, startX?: number, startZ?: number, vMaxKt = 18): { path: Path; holds: { s: number; rwy: string; node: number }[] } {
     const m = this.model;
     const path = new Path();
     if (startX !== undefined && startZ !== undefined) path.push(startX, startZ, 5 * KT);
@@ -1057,11 +1169,11 @@ export class Sim {
   private takeoffStep(f: Flight, dt: number) {
     if (!f.path) return;
     const t = f.type;
-    if ((f as unknown as { abort?: boolean }).abort) {
+    if (f.abort) {
       f.spd = Math.max(0, f.spd - 3.2 * dt);
       f.followNose(f.spd * dt);
       if (f.spd <= 0.1) {
-        (f as unknown as { abort?: boolean }).abort = false;
+        f.abort = false;
         this.afterAbort(f);
       }
       return;
@@ -1235,6 +1347,10 @@ export class Sim {
       } else this.alert('warn', `${f.cs} went around: ${why}`, f);
     }
     this.request(f, 'handoff', 'TWR', 'Go-around → departure');
+    if (f.vip && this.vip) {
+      this.vip.noteIncident();
+      if (this.isPlayer('TWR')) this.incident('VIP go-around', `${f.cs} had to go around`, 300, `vipga-${f.goArounds}`, f);
+    }
   }
 
   private goAroundStep(f: Flight, dt: number) {
@@ -1246,9 +1362,10 @@ export class Sim {
       const slotType = f.type;
       const entry: TrafficEntry = { w: 1, airline: f.airline?.code, types: [slotType.icao], dests: [f.other] };
       const t = this.time + 300 + this.rng.range(0, 120);
-      this.slots.push({ tSpawn: t, tThr: t + this.timeToThreshold(slotType), end: f.rwyEnd!, entry, type: slotType, side: this.rng.chance(0.5) ? 1 : -1, callsign: { cs: f.cs, tel: f.tel, airline: f.airline } });
+      const keep = f.vip ? f.stand ?? undefined : undefined;
+      this.slots.push({ tSpawn: t, tThr: t + this.timeToThreshold(slotType), end: f.rwyEnd!, entry, type: slotType, side: this.rng.chance(0.5) ? 1 : -1, callsign: { cs: f.cs, tel: f.tel, airline: f.airline }, origin: f.other, stand: keep, vip: f.vip, emergency: f.emergency });
       this.slots.sort((a, b) => a.tSpawn - b.tSpawn);
-      this.vacate(f.stand);
+      if (!keep) this.vacate(f.stand);
     }
   }
 
@@ -1323,7 +1440,7 @@ export class Sim {
       for (const ex of end.exits) {
         if (ex.dist < touchAlong + 80) continue;
         const vExit = ex.angle < 0.8 ? 26 * KT : 13 * KT;
-        const need = (vapp * vapp - vExit * vExit) / (2 * t.decel * 0.85) + 150;
+        const need = (vapp * vapp - vExit * vExit) / (2 * t.decel * 0.85 * this.grip()) + 150;
         if (strict && ex.dist < touchAlong + need) continue;
         const exitNode = this.model.nodes[ex.node];
         const goal = target ? (n: GNode) => n.id === target.id : (n: GNode) => !!n.stand && this.fits(n.stand, t);
@@ -1387,7 +1504,7 @@ export class Sim {
     v = Math.min(v, Math.sqrt(2 * 1.2 * Math.max(0, stop - f.ps)));
     const gap = this.trafficGap(f, p, f.ps, f.type.noseGear, f.type.span * 0.38 + 2.5);
     if (gap < Infinity) v = Math.min(v, Math.sqrt(2 * 2.0 * Math.max(0, gap - 12)));
-    const dec = f.spd > 30 * KT ? f.type.decel : 1.6;
+    const dec = f.spd > 30 * KT ? f.type.decel * this.grip() : 1.6;
     f.spd += clamp(v - f.spd, -dec * dt, 0.6 * dt);
     f.followNose(Math.min(f.spd * dt, Math.max(0, stop - f.ps)));
     if (f.spd < 40 * KT) f.lights.landing = false;
@@ -1493,7 +1610,7 @@ export class Sim {
           else this.incidentKeys.add(key);
           if (f.stage === 'final') this.goAround(f, `${g.cs} on the runway`, true);
           else if (f.stage === 'takeoff' && f.spd < f.type.vr * KT * 0.9) {
-            (f as unknown as { abort?: boolean }).abort = true;
+            f.abort = true;
             this.pilotSay(f, say.tx(f.tel, 'rejecting takeoff'), 0.2);
           }
         }
@@ -1584,7 +1701,7 @@ export class Sim {
         if (!f.clr.takeoff) add({ id: 'takeoff', label: 'Cleared for takeoff', sub: `runway ${end?.id}`, pos: 'TWR', primary: true, warn: this.checkTakeoff(f) });
         break;
       case 'takeoff':
-        if (f.spd < f.type.vr * KT * 0.6 && !(f as unknown as { abort?: boolean }).abort) add({ id: 'abort', label: 'Cancel takeoff clearance', pos: 'TWR', danger: true });
+        if (f.spd < f.type.vr * KT * 0.6 && !f.abort) add({ id: 'abort', label: 'Cancel takeoff clearance', pos: 'TWR', danger: true });
         break;
       case 'climb':
         if (!f.handedOff) add({ id: 'handoff', label: 'Contact departure', sub: `${this.cfg.depFacility} ${this.cfg.freqs.dep}`, pos: 'TWR', primary: f.alt > 100 });
@@ -1614,6 +1731,8 @@ export class Sim {
       default:
         break;
     }
+    const birds = this.wildlife.commandFor(f);
+    if (birds) add(birds);
     if (f.readback && !f.readback.resolved && this.time - f.readback.t < 14) {
       out.push({ id: 'correct', label: 'Correct readback', sub: `“${f.readback.text.slice(0, 60)}${f.readback.text.length > 60 ? '…' : ''}”`, pos: f.readback.pos });
     }
@@ -1678,6 +1797,9 @@ export class Sim {
   checkTakeoff(f: Flight): string | null {
     const end = f.rwyEnd!;
     const r = end.rwy;
+    const closed = this.wildlife.closedText(r);
+    if (closed) return closed;
+    if (this.vip?.groundStop() && !f.vip) return `Ground stop for ${this.vip.def.tel.text}`;
     for (const g of this.flights) {
       if (g === f || g.stage === 'static') continue;
       if (g.onGround && this.onRunwayBody(g, r)) {
@@ -1710,6 +1832,8 @@ export class Sim {
 
   checkLuaw(f: Flight): string | null {
     const r = f.rwyEnd!.rwy;
+    const closed = this.wildlife.closedText(r);
+    if (closed) return closed;
     for (const g of this.flights) {
       if (g.stage === 'final' && g.rwyEnd?.rwy === r && g.distThr < 2 * NM) return `${g.cs} on short final`;
       if (g === f) continue;
@@ -1720,6 +1844,8 @@ export class Sim {
 
   checkLand(f: Flight): string | null {
     const r = f.rwyEnd!.rwy;
+    const c = this.wildlife.closed(r);
+    if (c && c.exempt !== f.id) return `Runway ${r.ref} closed: ${c.why}`;
     for (const g of this.flights) {
       if (g === f) continue;
       if ((g.stage === 'luaw' || g.stage === 'lineup') && g.rwyEnd?.rwy === r && !g.clr.takeoff) return `${g.cs} in position on ${g.rwyEnd!.id}`;
@@ -2001,6 +2127,19 @@ export class Sim {
             return true;
           }
           if (w && /Wake/.test(w)) this.incident('Wake turbulence', `${f.cs}: ${w}`, 250, `wake-${f.id}`, f);
+          if (w && /closed/.test(w)) {
+            // the crew has heard the runway is closed
+            this.resolve(f, auto);
+            this.atcSay(f, pos, say.tx(T, { text: `runway ${end.id}, cleared for takeoff`, say: `runway ${say.runway(end.id)}, cleared for takeoff` }), auto);
+            this.pilotSay(f, say.tx(T, `unable, we show ${end.id} closed`), 1.4);
+            this.incident('Closed runway', `Takeoff clearance on a closed runway (${f.cs})`, 250, `toc-${f.id}-${Math.floor(this.time / 30)}`, f);
+            if (f.stage === 'reqDeparture') this.request(f, 'departure', 'TWR', `Ready ${end.id}`);
+            return true;
+          }
+          if (w && /Ground stop/.test(w)) {
+            this.vip?.noteIncident();
+            this.incident('Ground stop', `${f.cs} released during the ground stop for ${this.vip?.def.tel.text ?? 'the VIP'}`, 250, `gs-${f.id}`, f);
+          }
         }
         this.resolve(f, auto);
         if (id === 'luaw') {
@@ -2039,7 +2178,7 @@ export class Sim {
         return true;
       }
       case 'abort': {
-        (f as unknown as { abort?: boolean }).abort = true;
+        f.abort = true;
         f.clr.takeoff = false;
         this.atcSay(f, pos, say.tx(T, 'cancel takeoff clearance, I say again, cancel takeoff clearance'), auto);
         this.pilotSay(f, say.tx('aborting', T), 1);
@@ -2076,6 +2215,8 @@ export class Sim {
         if (!auto) this.addScore(30, `${f.cs} landing clearance`, f);
         return true;
       }
+      case 'birds':
+        return this.wildlife.advise(f, auto);
       case 'continue': {
         (f as unknown as { continued?: boolean }).continued = true;
         if (f.req) f.req.nag = 0;
@@ -2273,7 +2414,7 @@ export class Sim {
     }
   }
 
-  private arrivalWithin(r: Runway, d: number) {
+  arrivalWithin(r: Runway, d: number) {
     return this.flights.some((g) => (g.stage === 'final' || g.stage === 'inbound') && g.rwyEnd?.rwy === r && g.navMode === 'loc' && g.distThr < d && g.distThr > -500);
   }
 

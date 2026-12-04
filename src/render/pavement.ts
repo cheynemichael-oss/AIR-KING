@@ -461,6 +461,8 @@ function pavementMaterial(env: Environment, joints: boolean, offset: number) {
       uSunColor: env.uniforms.uSunColor,
       uAmbient: env.uniforms.uAmbient,
       uNight: env.uniforms.uNight,
+      uWet: env.uniforms.uWet,
+      uSkyRefl: env.uniforms.uHorizonColor,
       uJoints: { value: joints ? 1 : 0 },
       uFlood: { value: new THREE.Color(1.0, 0.82, 0.62) },
     },
@@ -662,15 +664,26 @@ const PAINT_VERT = /* glsl */ `
   #include <common>
   #include <fog_pars_vertex>
   #include <logdepthbuf_pars_vertex>
-  attribute vec2 aUv;      // along, across (m)
-  attribute vec4 aLine;    // half width, dash on, dash period, colour index
+  attribute vec2 aUv;      // along (m), side (-1 / +1)
+  attribute vec4 aLine;    // hw width, dash on, dash period, colour index
+  attribute vec2 aPerp;    // unit normal across the ribbon (mitred)
+  uniform float uPxAngle;  // radians per screen pixel
   varying vec2 vUv;
   varying vec4 vLine;
   varying vec3 vWorld;
+  varying float vHalf;
   void main() {
-    vUv = aUv;
     vLine = aLine;
-    vec4 wp = modelMatrix * vec4(position, 1.0);
+    // keep lines at least ~1.4 px wide however far away they are: the band is
+    // widened and faded instead of thinning to nothing
+    float d = distance(cameraPosition, (modelMatrix * vec4(position, 1.0)).xyz);
+    float px = d * uPxAngle;
+    float hw = max(aLine.x, px * 0.7);
+    float gh = hw + max(0.5, px * 1.2);
+    vHalf = hw;
+    vec3 p = position + vec3(aPerp.x, 0.0, aPerp.y) * aUv.y * gh;
+    vUv = vec2(aUv.x, aUv.y * gh);
+    vec4 wp = modelMatrix * vec4(p, 1.0);
     vWorld = wp.xyz;
     vec4 mvPosition = viewMatrix * wp;
     gl_Position = projectionMatrix * mvPosition;
@@ -688,23 +701,28 @@ const PAINT_FRAG = /* glsl */ `
   varying vec2 vUv;
   varying vec4 vLine;
   varying vec3 vWorld;
+  varying float vHalf;
   void main() {
     #include <logdepthbuf_fragment>
     vec2 fw = max(fwidth(vUv), vec2(1e-3));
-    float cov = band(vUv.y, -vLine.x, vLine.x, fw.y);
-    if (vLine.y > 0.0) cov *= dashes(vUv.x, vLine.y, vLine.z, fw.x);
+    float hw = max(vHalf, fw.y * 0.7);
+    float cov = band(vUv.y, -hw, hw, fw.y);
+    // a widened line is a fainter one, but not by the full ratio: real lines
+    // read from the tower because of their contrast
+    cov *= pow(clamp(vLine.x / hw, 0.0, 1.0), 0.55);
+    if (vLine.y > 0.0) cov *= mix(dashes(vUv.x, vLine.y, vLine.z, fw.x), vLine.y / vLine.z, smoothstep(0.6, 1.4, fw.x / vLine.z));
     if (cov < 0.004) discard;
     vec3 alb = vec3(0.6, 0.6, 0.58);
     float ci = vLine.w;
-    if (ci < 0.5) alb = vec3(0.62, 0.42, 0.035);        // taxiway yellow
-    else if (ci < 1.5) alb = vec3(0.62, 0.62, 0.6);     // white
-    else if (ci < 2.5) alb = vec3(0.32, 0.015, 0.012);  // red
+    if (ci < 0.5) alb = vec3(0.8, 0.56, 0.05);          // taxiway yellow
+    else if (ci < 1.5) alb = vec3(0.8, 0.8, 0.77);      // white
+    else if (ci < 2.5) alb = vec3(0.42, 0.02, 0.016);   // red
     else alb = vec3(0.012);                              // black
     vec3 V = normalize(cameraPosition - vWorld);
     vec3 col = lightFlat(alb, V, 0.02);
     // retroreflective beads catch the lights at night
-    col += alb * 0.05 * uNight;
-    gl_FragColor = vec4(col, cov * 0.92);
+    col += alb * 0.07 * uNight;
+    gl_FragColor = vec4(col, cov * 0.95);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
     #include <fog_fragment>
@@ -718,10 +736,13 @@ export class PaintBuilder {
   private pos: number[] = [];
   private uv: number[] = [];
   private line: number[] = [];
+  private perp: number[] = [];
   private idx: number[] = [];
+  /** radians per screen pixel, shared by every paint mesh */
+  static readonly pxAngle = { value: 0.0009 };
   constructor(private frame: WorldFrame) {}
 
-  /** Polyline ribbon; `half` is the painted half-width, the geometry is wider for filtering. */
+  /** Polyline ribbon; `half` is the painted half-width (the shader widens the geometry for filtering). */
   ribbon(pts: number[], half: number, color: number, dashOn = 0, dashPeriod = 0) {
     const n = pts.length / 2;
     if (n < 2) return;
@@ -735,7 +756,6 @@ export class PaintBuilder {
     }
     P.push(pts[2 * n - 2], pts[2 * n - 1]);
     const m = P.length / 2;
-    const gh = half + 0.5;
     let s = 0;
     const base = this.pos.length / 3;
     for (let i = 0; i < m; i++) {
@@ -754,10 +774,10 @@ export class PaintBuilder {
         scale = 1 / Math.max(0.5, cosHalf);
       }
       if (i > 0) s += Math.hypot(x - P[2 * i - 2], z - P[2 * i - 1]);
-      const px = -tz * gh * scale, pz = tx * gh * scale;
-      const y1 = this.frame.y(x + px, z + pz, PAVE_LIFT + 0.01), y2 = this.frame.y(x - px, z - pz, PAVE_LIFT + 0.01);
-      this.pos.push(x + px, y1, z + pz, x - px, y2, z - pz);
-      this.uv.push(s, gh, s, -gh);
+      const y = this.frame.y(x, z, PAVE_LIFT + 0.01);
+      this.pos.push(x, y, z, x, y, z);
+      this.uv.push(s, 1, s, -1);
+      this.perp.push(-tz * scale, tx * scale, -tz * scale, tx * scale);
       this.line.push(half, dashOn, dashPeriod, color, half, dashOn, dashPeriod, color);
     }
     for (let i = 0; i < m - 1; i++) {
@@ -776,6 +796,7 @@ export class PaintBuilder {
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
     g.setAttribute('aUv', new THREE.Float32BufferAttribute(this.uv, 2));
     g.setAttribute('aLine', new THREE.Float32BufferAttribute(this.line, 4));
+    g.setAttribute('aPerp', new THREE.Float32BufferAttribute(this.perp, 2));
     g.setIndex(this.idx);
     g.computeBoundingSphere();
     const mat = new THREE.ShaderMaterial({
@@ -785,6 +806,9 @@ export class PaintBuilder {
         uSunColor: env.uniforms.uSunColor,
         uAmbient: env.uniforms.uAmbient,
         uNight: env.uniforms.uNight,
+        uWet: env.uniforms.uWet,
+        uSkyRefl: env.uniforms.uHorizonColor,
+        uPxAngle: PaintBuilder.pxAngle,
       },
       vertexShader: PAINT_VERT,
       fragmentShader: PAINT_FRAG,

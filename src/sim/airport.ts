@@ -153,6 +153,12 @@ export class Runway {
   }
 }
 
+/** Gate numbers are often tagged "12;12A" or "Gate 12" in the map data: keep the first, bare. */
+export function standRef(ref: string): string {
+  const first = ref.split(/[;,/]/)[0].trim().replace(/^(gate|stand|parking)\s+/i, '');
+  return first.length > 6 ? first.slice(0, 6) : first || ref;
+}
+
 export interface Stand {
   id: number;
   ref: string;
@@ -445,7 +451,7 @@ export class AirportModel {
       const sx = g.x + n[0] * 4, sz = g.z + n[1] * 4;
       const sn = this.addNode(sx, sz);
       const st: Stand = {
-        id: this.stands.length, ref: g.ref, gx: g.x, gz: g.z, nx: n[0], nz: n[1], node: sn.id, junction: j.id,
+        id: this.stands.length, ref: standRef(g.ref), gx: g.x, gz: g.z, nx: n[0], nz: n[1], node: sn.id, junction: j.id,
         depth, maxSpan: 80, kind: 'gate', occupant: null, occSpan: 0, occLen: 0,
       };
       sn.stand = st;

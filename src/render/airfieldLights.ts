@@ -19,7 +19,7 @@ export const LIGHT = {
   red: [2.9, 0.22, 0.12] as RGB,
   blue: [0.3, 0.55, 2.9] as RGB,
   amber: [2.7, 1.3, 0.15] as RGB,
-  flood: [2.5, 2.05, 1.45] as RGB,
+  flood: [1.35, 1.12, 0.82] as RGB,
 };
 
 export interface AirfieldLightInfo {
@@ -204,7 +204,7 @@ export function buildAirfieldLights(model: AirportModel, cfg: AirportConfig, fra
 
   // high-mast apron floodlights
   for (const p of layout.apronPoles) {
-    for (const o of [-1.2, 1.2]) add(p.x + o, p.z, 26, LIGHT.flood, 2.2, 0, 0, 0);
+    add(p.x, p.z, 26, LIGHT.flood, 1.1, 0, 0, 0);
   }
   return info;
 }

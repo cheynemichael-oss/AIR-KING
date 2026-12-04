@@ -31,8 +31,21 @@ export function startTimeFor(tod: TimeOfDay, lat: number, lon: number, utcOffset
   const m = now.getUTCMonth();
   const d = now.getUTCDate();
   const atLocal = (h: number) => Date.UTC(y, m, d, 0, 0, 0) + (h - utcOffset) * 3600000;
-  if (tod === 'morning') return atLocal(9.0);
-  if (tod === 'afternoon') return atLocal(14.25);
+  if (tod === 'morning') {
+    // just after sunrise: a low sun climbing through the morning haze
+    let best = atLocal(7.5), bestErr = 1e9;
+    for (let h = 4.5; h <= 10; h += 1 / 60) {
+      const t = atLocal(h);
+      const err = Math.abs(sunPosition(new Date(t), lat, lon).el / D2R - 4.5);
+      if (err < bestErr) {
+        bestErr = err;
+        best = t;
+      }
+    }
+    return best;
+  }
+  // the middle of the day: the sun as high as it gets
+  if (tod === 'afternoon') return atLocal(12.75);
   if (tod === 'night') return atLocal(21.0);
   // sunset: find when the sun is 3 degrees above the horizon in the afternoon
   let best = atLocal(17);
@@ -82,7 +95,16 @@ export class Environment {
     uTime: { value: 0 },
     uNight: { value: 0 },
     uAmbient: { value: new THREE.Color(0.5, 0.5, 0.5) },
+    /** how wet the ground is, 0..1 */
+    uWet: { value: 0 },
   };
+  /** the weather the sky and light are drawn for */
+  private wx = { cloud: 0.2, rain: 0, visSm: 10, wet: 0 };
+  /** 0 clear .. 1 overcast, for the sky shader */
+  private skyGray = { value: 0 };
+  private skyLid = { value: new THREE.Color(0.6, 0.63, 0.67) };
+  /** morning haze/overcast/rain multiplier for fog density */
+  private baseFog: number;
 
   constructor(world: THREE.Scene, cab: THREE.Scene, private lat: number, private lon: number, cloudCover: number, visibilityKm = 110) {
     this.sky = new Sky();
@@ -102,13 +124,18 @@ export class Environment {
     su.skyScale = this.skyScale;
     this.sky.material.onBeforeCompile = (shader) => {
       shader.uniforms.skyScale = this.skyScale;
+      shader.uniforms.skyGray = this.skyGray;
+      shader.uniforms.skyLid = this.skyLid;
       shader.fragmentShader = shader.fragmentShader
-        .replace('void main() {', 'uniform float skyScale;\nvoid main() {')
+        .replace('void main() {', 'uniform float skyScale;\nuniform float skyGray;\nuniform vec3 skyLid;\nvoid main() {')
         .replace(
           'gl_FragColor = vec4( texColor, 1.0 );',
           // soft knee: the glow around a low sun stays bright without
           // saturating half the screen (and the bloom with it)
           `vec3 skyC = texColor * skyScale;
+          // overcast: a flat grey lid, a little lighter towards the horizon
+          float lidK = mix( 0.78, 1.0, 1.0 - clamp( direction.y * 2.5, 0.0, 1.0 ) );
+          skyC = mix( skyC, skyLid * lidK, skyGray );
           float skyL = max( max( skyC.r, skyC.g ), skyC.b );
           if ( skyL > 1.0 ) skyC *= ( 1.0 + ( skyL - 1.0 ) / ( 1.0 + ( skyL - 1.0 ) * 0.55 ) ) / skyL;
           gl_FragColor = vec4( skyC, 1.0 );`,
@@ -116,7 +143,8 @@ export class Environment {
     };
     world.add(this.sky);
 
-    this.fog = new THREE.FogExp2(0xb8c8d8, 1 / (visibilityKm * 850));
+    this.baseFog = 1 / (visibilityKm * 850);
+    this.fog = new THREE.FogExp2(0xb8c8d8, this.baseFog);
     this.uniforms.uFogDensity.value = this.fog.density;
     world.fog = this.fog;
 
@@ -159,33 +187,57 @@ export class Environment {
     };
   }
 
+  /** The shift's weather (from the sim): cloud cover, rain, visibility, wet ground. */
+  setWeather(w: { cloud: number; rain: number; visSm: number; wet: number }) {
+    this.wx.cloud = w.cloud;
+    this.wx.rain = w.rain;
+    this.wx.visSm = w.visSm;
+    this.wx.wet = w.wet;
+  }
+
   /** Update sun & sky for a UTC time. Returns the night factor (0..1). */
   setTime(utcMs: number, cameraPos: THREE.Vector3) {
     const { el, az } = sunPosition(new Date(utcMs), this.lat, this.lon);
     const dir = this.sunDir.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
     this.sky.material.uniforms.sunPosition.value.copy(dir);
     const elDeg = el / D2R;
+    const wx = this.wx;
 
     const day = smoothstep(-2, 12, elDeg);
     const golden = 1 - smoothstep(2, 14, elDeg);
     const night = 1 - smoothstep(-10, -1, elDeg);
+    // a rising sun (in the eastern half of the sky) gets a cooler, hazier dawn
+    // palette; a setting one the deep orange of the evening
+    const morning = (az < Math.PI ? 1 : 0) * golden * (1 - night);
+    const evening = golden * (1 - morning);
+    const overcast = smoothstep(0.45, 0.95, wx.cloud);
+    const rain = wx.rain;
     const p = this.palette;
     p.night = night;
 
     // fog / horizon colour
     const fogDay = new THREE.Color(0.68, 0.76, 0.86);
     const fogGold = new THREE.Color(0.86, 0.62, 0.45);
+    const fogDawn = new THREE.Color(0.84, 0.75, 0.72);
+    const fogGrey = new THREE.Color(0.6, 0.63, 0.67);
+    const fogRain = new THREE.Color(0.48, 0.51, 0.55);
     const fogNight = new THREE.Color(0.025, 0.035, 0.06);
-    p.fog.copy(fogDay).lerp(fogGold, golden * 0.75 * (1 - night)).lerp(fogNight, night);
+    p.fog.copy(fogDay).lerp(fogGold, evening * 0.75 * (1 - night)).lerp(fogDawn, morning * 0.85);
+    p.fog.lerp(fogGrey.multiplyScalar(lerp(0.75, 1, day)), overcast * 0.85 * (1 - night)).lerp(fogRain.multiplyScalar(lerp(0.7, 1, day)), rain * 0.8 * (1 - night));
+    p.fog.lerp(fogNight, night);
     // sun
     const sunDay = new THREE.Color(1.0, 0.97, 0.9);
     const sunGold = new THREE.Color(1.0, 0.55, 0.25);
-    p.sun.copy(sunDay).lerp(sunGold, golden);
-    p.sunI = lerp(0, 3.0, day);
-    p.hemiSky.setRGB(0.6, 0.72, 0.95).lerp(new THREE.Color(0.55, 0.45, 0.5), golden * 0.6).lerp(new THREE.Color(0.06, 0.08, 0.16), night);
+    const sunDawn = new THREE.Color(1.0, 0.72, 0.5);
+    p.sun.copy(sunDay).lerp(sunGold, evening).lerp(sunDawn, morning);
+    // cloud cover takes most of the direct sun away
+    p.sunI = lerp(0, 3.0, day) * (1 - 0.84 * overcast) * (1 - 0.1 * rain);
+    p.hemiSky.setRGB(0.6, 0.72, 0.95).lerp(new THREE.Color(0.55, 0.45, 0.5), evening * 0.6).lerp(new THREE.Color(0.62, 0.58, 0.66), morning * 0.5);
+    p.hemiSky.lerp(new THREE.Color(0.66, 0.69, 0.74), overcast * 0.9).lerp(new THREE.Color(0.06, 0.08, 0.16), night);
     p.hemiGround.setRGB(0.42, 0.38, 0.32).lerp(new THREE.Color(0.03, 0.03, 0.04), night);
-    p.hemiI = lerp(0.25, 1.15, day) + night * 0.15;
-    p.exposure = lerp(1.35, 0.72, day);
+    // under a lid of cloud the light is flat: more of it comes from the sky
+    p.hemiI = (lerp(0.25, 1.15, day) + night * 0.15) * (1 + 0.45 * overcast * day);
+    p.exposure = lerp(1.35, 0.72, day) * (1 + 0.22 * overcast * day + 0.08 * rain);
 
     this.sun.color.copy(p.sun);
     this.sun.intensity = p.sunI;
@@ -204,19 +256,31 @@ export class Environment {
     this.cabHemi.intensity = p.hemiI * 0.85 + 0.06;
 
     this.fog.color.copy(p.fog);
+    // visibility: clear days see for ever; rain closes it in; dawn is hazy
+    const visKm = wx.visSm >= 9.5 ? 110 : Math.exp(lerp(Math.log(5), Math.log(110), clamp((wx.visSm - 3) / 7, 0, 1)));
+    this.fog.density = Math.max(this.baseFog, 1 / (visKm * 850)) * (1 + 1.8 * morning * (1 - overcast));
     const u = this.uniforms;
+    u.uFogDensity.value = this.fog.density;
     u.uSunDir.value.copy(dir);
-    u.uSunColor.value.copy(p.sun).multiplyScalar(lerp(0.05, 1, day));
+    u.uSunColor.value.copy(p.sun).multiplyScalar(lerp(0.05, 1, day) * (1 - 0.78 * overcast));
     u.uFogColor.value.copy(p.fog);
     u.uNight.value = night;
-    u.uSkyColor.value.setRGB(0.22, 0.42, 0.78).lerp(new THREE.Color(0.35, 0.3, 0.45), golden * 0.7).lerp(new THREE.Color(0.01, 0.015, 0.03), night);
+    u.uWet.value = wx.wet;
+    u.uSkyColor.value.setRGB(0.22, 0.42, 0.78).lerp(new THREE.Color(0.35, 0.3, 0.45), evening * 0.7).lerp(new THREE.Color(0.5, 0.48, 0.6), morning * 0.5);
+    u.uSkyColor.value.lerp(new THREE.Color(0.5, 0.53, 0.57), overcast * 0.9).lerp(new THREE.Color(0.01, 0.015, 0.03), night);
     u.uHorizonColor.value.copy(p.fog);
     u.uAmbient.value.copy(p.hemiSky).multiplyScalar(p.hemiI * 0.6);
 
     const su = this.sky.material.uniforms;
-    su.rayleigh.value = lerp(2.4, 1.2, day);
-    su.turbidity.value = lerp(6, 3.0, day);
-    (this.stars.material as THREE.PointsMaterial).opacity = clamp(night * 1.1 - 0.1, 0, 1);
+    su.rayleigh.value = lerp(2.4, 1.2, day) * (1 - 0.4 * overcast) + morning * 0.6;
+    su.turbidity.value = lerp(6, 3.0, day) + overcast * 5 + morning * 2.5;
+    su.cloudCoverage.value = clamp(0.08 + wx.cloud * 0.9, 0, 0.99);
+    su.cloudDensity.value = lerp(0.45, 1.0, overcast);
+    this.skyGray.value = overcast * 0.92 * (1 - night * 0.5);
+    // the lid matches the haze at the horizon, so the two meet without a seam
+    this.skyLid.value.copy(p.fog);
+    this.skyScale.value = 0.3 * (1 - 0.3 * rain) * (1 - 0.15 * overcast);
+    (this.stars.material as THREE.PointsMaterial).opacity = clamp(night * 1.1 - 0.1, 0, 1) * (1 - overcast);
     this.stars.position.copy(cameraPos);
     return night;
   }

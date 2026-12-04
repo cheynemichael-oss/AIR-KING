@@ -377,6 +377,8 @@ export function buildRunways(model: AirportModel, frame: WorldFrame, env: Enviro
         uSunColor: env.uniforms.uSunColor,
         uAmbient: env.uniforms.uAmbient,
         uNight: env.uniforms.uNight,
+        uWet: env.uniforms.uWet,
+        uSkyRefl: env.uniforms.uHorizonColor,
         uGlyphs: { value: tex },
         uLen: { value: L },
         uWid: { value: r.width },

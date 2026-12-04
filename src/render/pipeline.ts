@@ -59,6 +59,9 @@ export class RenderPipeline {
   settings: QualitySettings;
   quality: Quality;
   exposure = 1;
+  /** draw the tower cab interior (off while looking through the binoculars) */
+  cabVisible = true;
+  private cabPass: RenderPass | null = null;
 
   constructor(canvas: HTMLCanvasElement, quality: Quality) {
     this.quality = quality;
@@ -108,6 +111,7 @@ export class RenderPipeline {
     const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.45, 0.5, 1.6);
     composer.addPass(worldPass);
     composer.addPass(cabPass);
+    this.cabPass = cabPass;
     composer.addPass(bloom);
     composer.addPass(new OutputPass());
     this.composer = composer;
@@ -145,6 +149,7 @@ export class RenderPipeline {
   render() {
     this.renderer.toneMappingExposure = this.exposure;
     if (this.composer) {
+      if (this.cabPass) this.cabPass.enabled = this.cabVisible;
       this.composer.render();
       return;
     }
@@ -152,6 +157,7 @@ export class RenderPipeline {
     r.setRenderTarget(null);
     r.clear(true, true, true);
     r.render(this.world, this.worldCam);
+    if (!this.cabVisible) return;
     r.clearDepth();
     r.render(this.cab, this.cabCam);
   }

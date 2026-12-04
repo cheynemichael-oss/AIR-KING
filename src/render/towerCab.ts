@@ -45,6 +45,10 @@ export class TowerCab {
   private glassUniforms = {
     uTint: { value: new THREE.Color(0.012, 0.02, 0.018) },
     uReflect: { value: new THREE.Color(0.06, 0.065, 0.07) },
+    /** rain on the glass, 0..1, and the light the drops pick up from outside */
+    uRain: { value: 0 },
+    uTime: { value: 0 },
+    uDropLight: { value: new THREE.Color(0.6, 0.65, 0.7) },
   };
   private shadeMeshes: THREE.Mesh[] = [];
   /** per-pane sunshade state: face normal, distance from the AIR KING's eye to the glass, current drop */
@@ -79,18 +83,47 @@ export class TowerCab {
       vertexShader: /* glsl */ `
         varying vec3 vN;
         varying vec3 vW;
+        varying vec3 vL;
         void main() {
           vec4 w = modelMatrix * vec4(position, 1.0);
           vW = w.xyz;
+          vL = position;
           vN = normalize(mat3(modelMatrix) * normal);
           gl_Position = projectionMatrix * viewMatrix * w;
         }`,
       fragmentShader: /* glsl */ `
         uniform vec3 uTint;
         uniform vec3 uReflect;
+        uniform float uRain;
+        uniform float uTime;
+        uniform vec3 uDropLight;
         varying vec3 vN;
         varying vec3 vW;
+        varying vec3 vL;
         float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        // beads of water sitting on the pane: x = coverage, y = bright rim
+        vec2 beads(vec2 uv, float dens, float amount) {
+          vec2 id = floor(uv * dens);
+          vec2 f = fract(uv * dens) - 0.5;
+          if (h(id + 0.37) > amount) return vec2(0.0);
+          vec2 o = (vec2(h(id + 3.1), h(id + 7.7)) - 0.5) * 0.55;
+          float r = 0.1 + 0.22 * h(id + 1.3);
+          float d = length((f - o) * vec2(1.0, 0.8));
+          float m = smoothstep(r, r * 0.55, d);
+          return vec2(m, smoothstep(r * 0.35, r, d) * m);
+        }
+        // drops running down the glass, each leaving a short wet trail
+        vec2 runs(vec2 uv, float t, float amount) {
+          float col = floor(uv.x * 9.0);
+          if (h(vec2(col, 4.2)) > amount * 0.8) return vec2(0.0);
+          float sp = 0.18 + 0.25 * h(vec2(col, 1.9));
+          float head = 1.0 - fract(t * sp + h(vec2(col, 8.3)));
+          float x = fract(uv.x * 9.0) - 0.5 + sin(uv.y * 9.0 + col) * 0.06;
+          float y = uv.y / 2.4 - head;
+          float drop = smoothstep(0.16, 0.08, length(vec2(x, y * 4.0)));
+          float trail = smoothstep(0.05, 0.0, abs(x)) * smoothstep(0.0, 0.02, y) * smoothstep(0.35, 0.0, y) * 0.5;
+          return vec2(max(drop, trail), drop * 0.8);
+        }
         void main() {
           vec3 V = normalize(cameraPosition - vW);
           float c = abs(dot(normalize(vN), V));
@@ -100,6 +133,19 @@ export class TowerCab {
           float dust = (h(floor(q)) * 0.5 + h(floor(q * 0.37)) * 0.5) * 0.05 * (1.0 - c);
           float a = 0.1 + fres * 0.45 + dust;
           vec3 col = mix(uTint, uReflect, clamp(fres * 1.6 + dust * 4.0, 0.0, 1.0));
+          if (uRain > 0.01) {
+            // pane coordinates: arc length round the cab, height up the glass
+            vec2 uv = vec2(atan(vL.x, -vL.z) * 5.0, vL.y);
+            vec2 w = beads(uv, 52.0, uRain * 0.28);
+            vec2 w2 = beads(uv + 0.31, 90.0, uRain * 0.22);
+            vec2 rr = runs(uv, uTime, uRain * 0.8);
+            float m = clamp(w.x + w2.x * 0.7 + rr.x * 0.8, 0.0, 1.0);
+            float rim = clamp(w.y + w2.y * 0.7 + rr.y, 0.0, 1.0);
+            // a drop is a tiny lens: the world through it is darker and
+            // upside down, with a glint of the sky on its rim
+            col = mix(col, uDropLight * 0.3, m * 0.3) + uDropLight * rim * 0.22;
+            a = mix(a, 0.42, m * 0.35);
+          }
           gl_FragColor = vec4(col, a);
         }`,
       transparent: true,
@@ -565,6 +611,14 @@ export class TowerCab {
         this.placeShade(sd);
       }
     }
+  }
+
+  /** Rain on the glass: amount 0..1, the outside light the drops catch. */
+  setRain(rain: number, dt: number, light: THREE.Color) {
+    const u = this.glassUniforms;
+    u.uRain.value += (rain - u.uRain.value) * Math.min(1, dt * 0.2);
+    u.uTime.value += dt;
+    u.uDropLight.value.copy(light);
   }
 
   setNight(night: number) {

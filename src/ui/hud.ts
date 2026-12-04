@@ -5,6 +5,7 @@
 import './hud.css';
 import * as THREE from 'three';
 import type { Command, Flight, Sim, SimEvent } from '../sim/sim';
+import { BIRD } from '../sim/wildlife';
 import type { AirportConfig } from '../data/airports';
 import type { LookMode } from './look';
 import type { GyroState } from './gyro';
@@ -15,6 +16,8 @@ export interface HudCallbacks {
   select(f: Flight | null): void;
   issue(f: Flight, id: string): boolean;
   look(f: Flight): void;
+  /** turn the view toward a spot on the field (birds) */
+  lookAtSpot(x: number, z: number, alt: number): void;
   toggleConsole(): void;
   openScreen(name: 'strips' | 'radar' | 'info'): void;
   cycleZoom(): void;
@@ -36,6 +39,8 @@ export interface HudState {
   /** null when this device has no motion sensors to offer */
   gyro: GyroState | null;
   clockMs: number;
+  /** looking through the binoculars */
+  binoculars: boolean;
   camera: THREE.PerspectiveCamera;
   anchor: (f: Flight, out: THREE.Vector3) => boolean;
 }
@@ -55,6 +60,9 @@ export const ICON = {
   tag: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12V4h8l10 10-8 8z" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round"/><circle cx="7.5" cy="8.5" r="1.6" fill="currentColor"/></svg>',
   close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>',
   warn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20z" fill="currentColor"/><path d="M12 9v5M12 16.5v.5" stroke="#111" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  bird: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9c3-1 6 0 8.5 3C12 9 15 6.5 22 7c-4.5 1.6-7.4 4.6-8.6 9.5h-2.6C9.6 12.6 6.6 10 2 9z" fill="currentColor"/></svg>',
+  stop: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2.5h8L21.5 8v8L16 21.5H8L2.5 16V8z" fill="currentColor"/><path d="M7.5 12h9" stroke="#111" stroke-width="2.6" stroke-linecap="round"/></svg>',
+  closed: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="20" rx="1" fill="currentColor" opacity=".45"/><path d="m5 7 14 10M19 7 5 17" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>',
   gyro: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="4" width="7" height="13" rx="1.6" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M11 14.5h2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M4.5 9.5a8.5 8.5 0 0 0 3 9M19.5 9.5a8.5 8.5 0 0 1-3 9" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/><path d="m5.6 19.4 2-.9-.5-2.1M18.4 19.4l-2-.9.5-2.1" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 
@@ -67,6 +75,8 @@ export class Hud {
   private toastsEl: HTMLElement;
   private tagsEl: HTMLElement;
   private chipEls = new Map<number, HTMLButtonElement>();
+  private opsEl: HTMLElement;
+  private opsEls = new Map<string, HTMLElement>();
   private moreEl: HTMLDivElement | null = null;
   private cardSig = '';
   private cardFlight: Flight | null = null;
@@ -77,6 +87,7 @@ export class Hud {
   private tagPool: HTMLDivElement[] = [];
   private v = new THREE.Vector3();
   private lastScore = 0;
+  private opsTick = 1;
 
   constructor(root: HTMLElement, private sim: Sim, private cfg: AirportConfig, private cb: HudCallbacks) {
     const el = document.createElement('div');
@@ -85,6 +96,7 @@ export class Hud {
       .map((p) => `<i class="pos${sim.isPlayer(p) ? ' mine' : ''}" style="--c:${POS_COLOR[p]}" title="${POS_NAME[p]} ${sim.isPlayer(p) ? '(you)' : '(crew)'}">${p === 'TWR' ? 'LC' : p}</i>`)
       .join('');
     el.innerHTML = `
+      <div class="binos"></div>
       <div class="tags"></div>
       <header class="top">
         <div class="brand">
@@ -104,7 +116,7 @@ export class Hud {
           <button class="btn pause" title="Pause">${ICON.pause}</button>
         </div>
       </header>
-      <div class="chips" aria-live="polite"></div>
+      <div class="chips" aria-live="polite"><div class="ops"></div></div>
       <div class="side">
         <button class="btn big view" title="Look at the console">${ICON.console}<span>Console</span></button>
         <button class="btn big zoom free-only" title="Binoculars">${ICON.binoculars}<span>1×</span></button>
@@ -123,6 +135,7 @@ export class Hud {
     root.appendChild(el);
     this.el = el;
     this.chipsEl = this.q('.chips');
+    this.opsEl = this.q('.ops');
     this.cardEl = this.q('.card');
     this.transcriptEl = this.q('.transcript');
     this.toastsEl = this.q('.toasts');
@@ -156,6 +169,17 @@ export class Hud {
       if (!chip) return;
       e.stopPropagation();
       cb.tap();
+      if (chip.dataset.flock) {
+        // birds: the first tap sends the patrol, after that it shows you them
+        const fl = this.sim.wildlife.hazards().find((x) => x.id === Number(chip.dataset.flock));
+        if (!fl) return;
+        if (!fl.dispatched && this.canDispatch() && this.sim.wildlife.dispatch(fl, true)) {
+          this.opsTick = 1;
+          return;
+        }
+        cb.lookAtSpot(fl.x, fl.z, fl.alt);
+        return;
+      }
       const f = this.sim.flights.find((x) => x.id === Number(chip.dataset.id));
       if (!f) return;
       if (this.sim.selected === f) cb.look(f);
@@ -233,7 +257,7 @@ export class Hud {
       view.innerHTML = inCab ? `${ICON.window}<span>Windows</span>` : `${ICON.console}<span>Console</span>`;
     }
     const zb = this.q('.zoom');
-    const zt = `${Math.round(s.zoom)}×`;
+    const zt = `${Math.abs(s.zoom - Math.round(s.zoom)) < 0.05 ? Math.round(s.zoom) : s.zoom.toFixed(1)}×`;
     if (zb.dataset.z !== zt) {
       zb.dataset.z = zt;
       zb.innerHTML = `${ICON.binoculars}<span>${zt}</span>`;
@@ -245,18 +269,106 @@ export class Hud {
     gb.classList.toggle('on', s.gyro === 'on');
     gb.classList.toggle('pending', s.gyro === 'pending');
     this.el.classList.toggle('incab', inCab);
+    this.el.classList.toggle('zoomed', s.binoculars);
     this.el.classList.toggle('focus', s.mode === 'focus');
 
+    this.opsTick += dt;
+    if (this.opsTick > 0.25) {
+      this.opsTick = 0;
+      this.updateOps();
+    }
     this.updateChips(s.selected);
     this.updateCard(s.selected);
     this.updateTags(s);
+  }
+
+  /** Local control (or ground) can call airport operations for the birds. */
+  private canDispatch() {
+    return this.sim.isPlayer('TWR') || this.sim.isPlayer('GND');
+  }
+
+  /** Field status above the request chips: a ground stop, closed runways, a
+   *  VIP on the way, and birds (a bird chip is a button: send the patrol). */
+  private updateOps() {
+    const sim = this.sim;
+    const t = sim.time;
+    const mmss = (sec: number) => {
+      const s = Math.max(0, Math.ceil(sec));
+      return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    };
+    const items: { key: string; cls: string; icon: string; title: string; sub: string; right: string; flock?: number }[] = [];
+    const vip = sim.vip;
+    if (vip) {
+      const b = vip.brief();
+      const toLand = b.tLand - t;
+      if (vip.stage === 'stopped') {
+        items.push({ key: 'vip-stop', cls: 'flag stop', icon: ICON.stop, title: 'Ground stop', sub: `Until ${b.cs} is clear of ${b.runway}`, right: toLand > 0 ? mmss(toLand) : 'LDG' });
+      } else if ((vip.stage === 'scheduled' || vip.stage === 'warned') && toLand < 900) {
+        const sub = vip.stage === 'warned' ? `Ground stop in ${mmss(b.tStop - t)}` : `Lands ${b.runway} · ${b.tel}`;
+        items.push({ key: 'vip', cls: 'flag vip', icon: ICON.crown, title: `VIP · ${b.cs}`, sub, right: mmss(toLand) });
+      }
+    }
+    for (const [r] of sim.wildlife.closures) {
+      const c = sim.wildlife.closed(r);
+      if (!c) continue;
+      items.push({ key: `rwy-${r.ref}`, cls: 'flag closed', icon: ICON.closed, title: `RWY ${r.ref} closed`, sub: c.sweep ? 'Ops sweeping the runway' : c.why, right: mmss(c.until - t) });
+    }
+    for (const fl of sim.wildlife.hazards()) {
+      const info = BIRD[fl.kind];
+      const patrol = sim.wildlife.vehicles.find((v) => v.flock === fl);
+      const sub =
+        fl.state === 'scatter' ? 'Moving off'
+        : patrol?.state === 'hazing' ? 'Patrol moving them on'
+        : fl.dispatched ? 'Patrol on the way'
+        : this.canDispatch() ? 'Tap to send the patrol'
+        : 'Crew is calling ops';
+      const [rwy, ...place] = fl.short.split(' ');
+      const kind = info.word.replace(/^Canada /, '');
+      items.push({
+        key: `bird-${fl.id}`,
+        cls: `chip bird${!fl.dispatched && this.canDispatch() && fl.state !== 'scatter' ? ' act' : ''}`,
+        icon: ICON.bird,
+        title: `${kind[0].toUpperCase()}${kind.slice(1)} · ${rwy}`,
+        sub: `${place.join(' ')[0]?.toUpperCase() ?? ''}${place.join(' ').slice(1)} · ${sub[0].toLowerCase()}${sub.slice(1)}`,
+        right: mmss(t - fl.t0),
+        flock: fl.id,
+      });
+    }
+    const keep = new Set(items.map((i) => i.key));
+    for (const [k, el] of this.opsEls) {
+      if (keep.has(k)) continue;
+      el.remove();
+      this.opsEls.delete(k);
+    }
+    let prev: Element | null = null;
+    for (const it of items) {
+      let el = this.opsEls.get(it.key);
+      if (!el) {
+        el = document.createElement(it.flock !== undefined ? 'button' : 'div');
+        el.innerHTML = `<i class="ico">${it.icon}</i><span class="who"><b></b><small></small></span><span class="t"></span>`;
+        if (it.flock !== undefined) el.dataset.flock = String(it.flock);
+        this.opsEls.set(it.key, el);
+      }
+      if (el.className !== it.cls) el.className = it.cls;
+      const b = el.querySelector('b')!, sm = el.querySelector('small')!, rt = el.querySelector('.t')!;
+      if (b.textContent !== it.title) b.textContent = it.title;
+      if (sm.textContent !== it.sub) sm.textContent = it.sub;
+      if (rt.textContent !== it.right) rt.textContent = it.right;
+      const want: Element | null = prev ? prev.nextElementSibling : this.opsEl.firstElementChild;
+      if (want !== el) this.opsEl.insertBefore(el, want);
+      prev = el;
+    }
   }
 
   /** Request chips, patched in place so a tap that is in progress never
    *  lands on an element that was just replaced. */
   private updateChips(selected: Flight | null) {
     const reqs = this.sim.requests();
-    const shown = reqs.slice(0, 7);
+    // as many as fit beside the transcript: fewer on a landscape phone, and
+    // fewer again while field status flags take the top of the column
+    const H = window.innerHeight;
+    const room = window.innerWidth <= 480 ? 4 : H < 430 ? 3 : H < 560 ? 4 : 7;
+    const shown = reqs.slice(0, Math.max(2, room - Math.min(2, this.opsEl.childElementCount)));
     const keep = new Set(shown.map((f) => f.id));
     for (const [id, el] of this.chipEls) {
       if (keep.has(id)) continue;
@@ -284,7 +396,7 @@ export class Hud {
         (el.querySelector('.wait') as HTMLElement).dataset.t0 = String(r.t0);
       }
       el.classList.toggle('sel', f === selected);
-      const want: Element | null = prev ? prev.nextElementSibling : this.chipsEl.firstElementChild;
+      const want: Element | null = prev ? prev.nextElementSibling : this.opsEl.nextElementSibling;
       if (want !== el) this.chipsEl.insertBefore(el, want);
       prev = el;
     }
@@ -327,7 +439,7 @@ export class Hud {
     const status = statusOf(f);
     const mine = cmds.filter((c) => this.sim.isPlayer(c.pos));
     const extra = !f.onGround && f.stage !== 'climb' ? ` · ${(f.distThr / NM).toFixed(1)} NM` : '';
-    const sig = `${f.id}|${f.stage}|${f.freq}|${armedId}|${f.stand?.ref ?? ''}|${f.rwyEnd?.id ?? ''}|${cmds.map((c) => `${c.id}:${c.pos}:${c.label}:${c.primary ? 1 : 0}${c.danger ? 1 : 0}${c.warn ? 1 : 0}`).join(',')}`;
+    const sig = `${f.id}|${f.stage}|${f.freq}|${f.emergency ? 'E' : ''}|${armedId}|${f.stand?.ref ?? ''}|${f.rwyEnd?.id ?? ''}|${cmds.map((c) => `${c.id}:${c.pos}:${c.label}:${c.primary ? 1 : 0}${c.danger ? 1 : 0}${c.warn ? 1 : 0}`).join(',')}`;
     if (sig !== this.cardSig) {
       this.cardSig = sig;
       this.cardFlight = f;
@@ -340,6 +452,7 @@ export class Hud {
         <div class="head">
           <div class="id">
             <b>${escapeHtml(f.cs)}</b>
+            ${f.vip ? '<span class="badge vip">VIP</span>' : ''}${f.emergency ? '<span class="badge emer">EMERGENCY</span>' : ''}
             <span class="tw">${typeWake(f)}</span>
             <span class="freq" style="--c:${POS_COLOR[f.freq] ?? '#5d6b79'}">${f.freq === 'TWR' ? 'LC' : f.freq}</span>
           </div>
@@ -424,10 +537,10 @@ export class Hud {
       const f = c.f;
       const el = this.tagPool[n] ?? this.newTag();
       n++;
-      const key = `${f.cs}|${c.sel}|${c.wants}|${statusOf(f)}`;
+      const key = `${f.cs}|${c.sel}|${c.wants}|${statusOf(f)}|${f.emergency}`;
       if (el.dataset.k !== key) {
         el.dataset.k = key;
-        el.className = `tag${c.sel ? ' sel' : ''}${c.wants ? ' wants' : ''}${f.isDep ? ' dep' : ' arr'}`;
+        el.className = `tag${c.sel ? ' sel' : ''}${c.wants ? ' wants' : ''}${f.isDep ? ' dep' : ' arr'}${f.vip ? ' vip' : ''}${f.emergency ? ' emer' : ''}`;
         el.innerHTML = `<b>${escapeHtml(f.cs)}</b><small>${escapeHtml(statusOf(f))}</small>`;
       }
       el.dataset.id = String(f.id);

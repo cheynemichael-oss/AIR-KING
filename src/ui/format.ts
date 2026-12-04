@@ -84,7 +84,7 @@ export function waitColor(sec: number): string {
 }
 
 /** "B738/M" style type and wake. */
-export function typeWake(f: Flight): string {
+export function typeWake(f: { type: Flight['type'] }): string {
   const w = f.type.wake === 'SUPER' ? 'J' : f.type.wake === 'HEAVY' ? 'H' : f.type.wake === 'SMALL' ? 'S' : f.type.wake === 'B757' ? 'B' : 'M';
   return `${f.type.icao}/${w}`;
 }

@@ -7,7 +7,8 @@ import type { TimeOfDay } from './render/environment';
 import { loadAirport } from './data/loader';
 import { AIRPORT_CONFIGS, type AirportConfig, type Difficulty } from './data/airports';
 import { AirportModel } from './sim/airport';
-import { Sim, type Flight, type Pos, type ScoreSheet } from './sim/sim';
+import { Sim, type Flight, type Pos, type ScoreSheet, type TrafficLevel } from './sim/sim';
+import type { Forecast } from './sim/weather';
 import { World } from './render/world';
 import { ConsoleScreens, type ScreenName } from './ui/screens';
 import { Hud } from './ui/hud';
@@ -28,6 +29,18 @@ export interface GameSettings {
   labels: boolean;
   /** turn the phone to look around (motion sensors) */
   gyro: boolean;
+  /** swipe moves the view the other way (drag the world vs. turn the head) */
+  invertLook: boolean;
+  /** how busy the schedule is, on top of the airport's own rate */
+  traffic: TrafficLevel;
+  /** the shift's weather: one kind all shift, or changing */
+  weather: Forecast;
+  /** chance (percent) a VIP flight is on the shift's schedule, or 'random' */
+  vipChance: number | 'random';
+  /** draw ground flights' cleared routes on the pavement: none, the selected one, or all */
+  taxiPaths: 'off' | 'selected' | 'all';
+  /** float gate numbers over the stands */
+  gateLabels: boolean;
   seed: number;
 }
 
@@ -81,6 +94,9 @@ export class Game {
       shiftMinutes: settings.shiftMinutes,
       assist: settings.assist,
       seed: settings.seed,
+      traffic: settings.traffic,
+      forecast: settings.weather,
+      vipChance: settings.vipChance,
       readbackErrors: settings.readbackErrors ? (cfg.difficulty === 'easy' ? 0.06 : cfg.difficulty === 'medium' ? 0.09 : 0.12) : 0,
     });
     progress(0.96, 'Opening the tower cab');
@@ -91,11 +107,19 @@ export class Game {
       onModeChange: (m) => g.onMode(m),
     });
     g.world.look.gyro = gyro;
+    g.world.look.invert = settings.invertLook;
+    g.world.attachSim(g.sim);
     g.screens = new ConsoleScreens(g.world, g.sim);
     g.hud = new Hud(uiRoot, g.sim, cfg, {
       select: (f) => g.select(f),
       issue: (f, id) => g.issue(f, id),
       look: (f) => g.lookAt(f),
+      lookAtSpot: (x, z, alt) => {
+        const p = new THREE.Vector3(x, g.world.frame.y(x, z, 0) + alt + 4, z);
+        g.world.look.lookAtPoint(p);
+        const d = p.distanceTo(g.world.look.eye);
+        g.world.look.setZoom(d > 3000 ? 6 : d > 1200 ? 3 : 1.5);
+      },
       toggleConsole: () => g.toggleConsole(),
       openScreen: (name) => {
         if (g.world.look.mode === 'free') g.world.look.enterConsole();
@@ -127,7 +151,13 @@ export class Game {
     return {
       clockMs: this.world.clockMs,
       departures: fl.filter((f) => f.isDep && f.stage !== 'static' && f.stage !== 'gone').length,
-      arrivals: fl.filter((f) => !f.isDep && (f.stage === 'inbound' || f.stage === 'final')).length,
+      arrivals: this.sim.expectedArrivals(),
+      inbound: fl.filter((f) => !f.isDep && (f.stage === 'inbound' || f.stage === 'final')).length,
+      weather: this.sim.weather.words(),
+      metar: this.sim.weather.metar(),
+      atis: this.sim.atis,
+      traffic: this.settings.traffic,
+      vip: this.sim.vipBrief(),
       crew: this.world.crew.members.map((m) => ({ name: m.name, position: m.position })),
     };
   }
@@ -170,6 +200,10 @@ export class Game {
     this.sim.events.length = 0;
     if (this.sim.selected && !this.sim.flights.includes(this.sim.selected)) this.select(null);
 
+    const view = this.world.view;
+    view.taxiPaths = this.settings.taxiPaths;
+    view.gateLabels = this.settings.gateLabels;
+    view.selected = this.sim.selected;
     this.world.frameUpdate(dt, this.sim.flights, simDt);
     const look = this.world.look;
     const hot = look.mode !== 'free' || look.pitch < -0.35;
@@ -183,6 +217,7 @@ export class Game {
       labels: this.settings.labels,
       gyro: this.gyro.supported ? this.gyro.state : null,
       clockMs: this.world.clockMs,
+      binoculars: look.binoculars,
       camera: this.world.pipe.worldCam,
       anchor: (f, out) => this.world.traffic.anchor(f, out),
     });
@@ -333,6 +368,15 @@ export class Game {
     this.speed = s;
     this.radio.speed = s;
     if (s > 2) this.radio.hush();
+  }
+
+  /** View options changed from the pause menu. */
+  setView(k: 'invertLook' | 'taxiPaths' | 'gateLabels', v: boolean | string) {
+    if (k === 'invertLook') {
+      this.settings.invertLook = !!v;
+      this.world.look.invert = !!v;
+    } else if (k === 'taxiPaths') this.settings.taxiPaths = v as GameSettings['taxiPaths'];
+    else this.settings.gateLabels = !!v;
   }
 
   setVoice(on: boolean) {

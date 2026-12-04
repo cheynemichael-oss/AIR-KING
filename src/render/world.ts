@@ -15,6 +15,13 @@ import { TrafficRenderer } from './traffic';
 import { TowerCab, EYE, CONSOLE_H } from './towerCab';
 import { Crew } from './crew';
 import { LookController, type LookCallbacks } from '../ui/look';
+import type { Sim } from '../sim/sim';
+import { PaintBuilder } from './pavement';
+import { RainFx } from './weatherFx';
+import { GateLabels, TaxiRoutes } from './overlays';
+import { BirdRenderer } from './birds';
+import { GroundVehicles } from './groundVehicles';
+import { Trees } from './trees';
 
 export interface WorldOptions {
   quality: Quality;
@@ -44,6 +51,17 @@ export class World {
   /** heading (rad) the AIR KING's console faces */
   readonly consoleYaw: number;
   night = 0;
+  /** what the player has switched on (set by the game every frame) */
+  readonly view = { taxiPaths: 'all' as 'off' | 'selected' | 'all', gateLabels: true, selected: null as Flight | null };
+  readonly rain = new RainFx();
+  readonly gateLabels: GateLabels;
+  readonly routes: TaxiRoutes;
+  private sim: Sim | null = null;
+  private birds: BirdRenderer | null = null;
+  private vehicles: GroundVehicles | null = null;
+  private trees: Trees | null = null;
+  private quality: Quality;
+  private fxCol = new THREE.Color();
   private sunLocal = new THREE.Vector3();
   private cabQuatInv = new THREE.Quaternion();
   private elapsed = 0;
@@ -84,8 +102,21 @@ export class World {
     const pxPerRad = window.innerHeight / (2 * Math.tan((31 * Math.PI) / 180));
     this.buildings = new Buildings(osm, this.frame, { tower: t, far: pipe.settings.buildingsFar, pixelScale: pxPerRad * 2.2 });
     pipe.world.add(this.buildings.group);
+    if (opts.quality !== 'low') {
+      this.trees = new Trees(bundle.patches[0], osm, this.layout, this.frame, this.env, {
+        eye: { x: t.x, y: floorY + EYE, z: t.z },
+        dense: opts.quality === 'high' || opts.quality === 'ultra',
+      });
+      pipe.world.add(this.trees.group);
+    }
     this.traffic = new TrafficRenderer(this.frame);
     pipe.world.add(this.traffic.group);
+    this.quality = opts.quality;
+    this.gateLabels = new GateLabels(model, this.frame);
+    pipe.world.add(this.gateLabels.mesh);
+    this.routes = new TaxiRoutes(this.frame);
+    pipe.world.add(this.routes.group);
+    pipe.world.add(this.rain.mesh);
 
     // ---- the cab: face the console towards the runways in use
     this.consoleYaw = this.computeConsoleYaw();
@@ -129,6 +160,16 @@ export class World {
 
   private onResize = () => this.pipe.resize();
 
+  /** The sim drives the weather, the birds and the ramp vehicles. */
+  attachSim(sim: Sim) {
+    this.sim = sim;
+    this.birds = new BirdRenderer(this.frame);
+    this.pipe.world.add(this.birds.mesh);
+    this.vehicles = new GroundVehicles(sim, this.frame, { gse: this.quality !== 'low' });
+    this.pipe.world.add(this.vehicles.group);
+    this.env.setWeather(sim.weather.state);
+  }
+
   /** Heading from the tower to the middle of the runways in use. */
   private computeConsoleYaw(): number {
     const osm = this.bundle.osm;
@@ -160,7 +201,11 @@ export class World {
     pipe.cabCam.position.copy(look.position);
     pipe.cabCam.quaternion.copy(look.quaternion);
     if (Math.abs(pipe.worldCam.fov - look.fov) > 0.01) pipe.setFov(look.fov);
+    // through the binoculars the cab around you is out of focus: leave it out
+    pipe.cabVisible = !look.binoculars;
     pipe.worldCam.updateMatrixWorld();
+    const sim = this.sim;
+    if (sim) this.env.setWeather(sim.weather.state);
     const night = this.env.setTime(this.clockMs, look.position);
     this.night = night;
     this.env.cabSun.position.copy(this.cab.group.position).addScaledVector(this.env.sunDir, 30);
@@ -168,9 +213,28 @@ export class World {
     this.cab.setNight(night);
     this.cab.setSun(this.sunLocal.copy(this.env.sunDir).applyQuaternion(this.cabQuatInv), night, this.elapsed < 0.5 ? 0 : dt);
     pipe.exposure = this.env.palette.exposure;
-    pipe.setBloom(0.32 + night * 0.48, night > 0.5 ? 1.0 : 2.0);
+    // a little glow round the lamps at night, without washing out the view
+    pipe.setBloom(0.3 + night * 0.14, night > 0.5 ? 1.25 : 2.0);
     this.env.update(dt);
     const h = pipe.renderer.domElement.height;
+    // radians per screen pixel, for lines and labels that keep a minimum size
+    const pxAngle = (2 * Math.tan((pipe.worldCam.fov * Math.PI) / 360)) / Math.max(1, h);
+    PaintBuilder.pxAngle.value = pxAngle;
+    TaxiRoutes.pxAngle.value = pxAngle;
+    this.gateLabels.update(this.view.gateLabels, pipe.worldCam, h, night);
+    this.routes.update(flights, this.view.taxiPaths, this.view.selected, this.elapsed);
+    if (sim) {
+      const wx = sim.weather.state;
+      // rain catches whatever light there is: the sky by day, the field lights at night
+      this.fxCol.copy(this.env.palette.fog).multiplyScalar(1.15).addScalar(0.05 * night);
+      const wind = this.cfg.wind;
+      this.rain.update(dt, look.position, wx.rain, this.fxCol, ((wind.dir + this.cfg.magVar) * Math.PI) / 180, wind.kt);
+      this.cab.setRain(wx.rain, dt, this.fxCol);
+      const u = this.env.uniforms;
+      this.fxCol.copy(u.uSunColor.value).multiplyScalar(0.55).add(u.uAmbient.value).addScalar(0.02);
+      this.birds?.update(sim.wildlife.flocks, this.elapsed, look.position, pxAngle, this.fxCol);
+      this.vehicles?.update(dt, clockDt, night, pipe.worldCam, h);
+    }
     this.airfield.update(this.elapsed, night, pipe.worldCam, h);
     this.buildings.update(this.elapsed, night, pipe.worldCam, h);
     this.traffic.sync(flights, this.elapsed, night, pipe.worldCam, h, this.env.sunDir);
@@ -182,6 +246,7 @@ export class World {
     window.removeEventListener('resize', this.onResize);
     this.look.dispose();
     this.terrain.dispose();
+    this.trees?.dispose();
     this.pipe.dispose();
   }
 }
