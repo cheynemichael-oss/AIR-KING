@@ -606,8 +606,16 @@ export class SurfaceMap extends Display {
     // aprons
     g.fillStyle = '#1a222b';
     for (const a of this.world.layout.aprons) {
-      poly(a.rings[0]);
-      g.fill();
+      g.beginPath();
+      for (const ring of a.rings) {
+        for (let i = 0; i < ring.length; i += 2) {
+          const [X, Y] = this.px(ring[i], ring[i + 1]);
+          if (i === 0) g.moveTo(X, Y);
+          else g.lineTo(X, Y);
+        }
+        g.closePath();
+      }
+      g.fill('evenodd');
     }
     // terminals and hangars near the field
     g.fillStyle = '#2c3845';

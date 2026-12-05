@@ -6,14 +6,17 @@ import type { Sim } from '../sim/sim';
 import type { WorldFrame } from './frame';
 import { LightField, LightKind } from './lights';
 import { PAVE_LIFT } from './pavement';
+import { RampTraffic } from './rampTraffic';
 
 // The ramp's own traffic. Every gate keeps a set of ground equipment parked
 // by the terminal: a baggage tractor and its carts, belt loaders, a fuel
 // dispenser, a catering truck and a power cart. When an aircraft is on the
-// stand they drive out to it, work the turnaround and drive back. Airport
-// operations' trucks, the VIP motorcade and the fire trucks come from the sim.
+// stand they drive out to it, work the turnaround and drive back. Besides
+// them, ramp traffic (rampTraffic.ts) drives between the buildings' doors.
+// Airport operations' trucks, the VIP motorcade and the fire trucks come
+// from the sim.
 
-type Kind = 'tug' | 'cart' | 'belt' | 'fuel' | 'cater' | 'gpu' | 'ops' | 'suv' | 'limo' | 'arff';
+type Kind = 'tug' | 'cart' | 'belt' | 'fuel' | 'cater' | 'gpu' | 'ops' | 'suv' | 'limo' | 'arff' | 'push' | 'van' | 'lav';
 
 // ------------------------------------------------------------------ models (x across, y up, -z forward)
 
@@ -41,7 +44,16 @@ const MODELS: Record<Kind, () => THREE.BufferGeometry> = {
   suv: () => mergeGeometries([box(2.0, 1.0, 5.3, 0, 0.45, 0, 0x0b0c0e), box(1.95, 0.75, 3.4, 0, 1.45, 0.3, 0x14181e), box(2.05, 0.5, 4.0, 0, 0, 0, TYRE)])!,
   limo: () => mergeGeometries([box(2.15, 1.05, 5.9, 0, 0.45, 0, 0x0a0b0d), box(2.05, 0.7, 3.0, 0, 1.5, 0.4, 0x14181e), box(2.2, 0.5, 4.6, 0, 0, 0, TYRE)])!,
   arff: () => mergeGeometries([box(3.0, 2.2, 10.5, 0, 0.6, 0, 0xc8d62a), box(2.9, 1.2, 2.6, 0, 2.8, -3.4, GLASS), box(0.6, 0.5, 2.0, 0, 2.8, 1.0, 0xd0d0d0), box(3.1, 0.7, 8.4, 0, 0, 0, TYRE)])!,
+  // pushback tractor: long, low and heavy, with the cab off to one side
+  push: () => mergeGeometries([box(2.6, 0.9, 5.4, 0, 0.3, 0, WHITE), box(1.2, 0.95, 1.4, -0.55, 1.2, 0.5, GLASS), box(1.3, 0.08, 1.5, -0.55, 2.15, 0.5, WHITE), box(2.2, 0.3, 0.35, 0, 0.45, -2.85, DARK), box(2.7, 0.7, 3.8, 0, 0, 0, TYRE)])!,
+  // crew van
+  van: () => mergeGeometries([box(2.0, 1.2, 5.2, 0, 0.4, 0, WHITE), box(1.96, 0.85, 4.1, 0, 1.6, 0.45, WHITE), box(1.98, 0.48, 3.7, 0, 1.78, 0.6, GLASS), box(1.9, 0.55, 0.12, 0, 1.62, -1.62, GLASS), box(2.05, 0.5, 3.6, 0, 0, 0, TYRE)])!,
+  // lavatory / potable water truck
+  lav: () => mergeGeometries([box(2.2, 1.0, 1.9, 0, 0.5, -2.0, WHITE), box(2.1, 0.85, 1.0, 0, 1.5, -2.3, GLASS), box(2.1, 1.3, 3.0, 0, 0.7, 0.9, 0xc9d1d8), box(2.12, 0.16, 3.0, 0, 1.45, 0.9, 0x2f6db3), box(2.3, 0.55, 5.0, 0, 0, -0.3, TYRE)])!,
 };
+
+/** Beacon height on the ramp traffic's roofs. */
+const BEACON_Y: Partial<Record<Kind, number>> = { tug: 2.1, fuel: 2.55, cater: 3.75, van: 2.55, belt: 2.0, push: 2.3, lav: 2.45 };
 
 /** The belt loader's conveyor and the catering truck's body ride separately (they lift). */
 function conveyorGeo() {
@@ -109,11 +121,22 @@ export class GroundVehicles {
   private time = 0;
   private motorcade: Veh[] = [];
   private arff: Veh[] = [];
+  readonly ramp: RampTraffic;
+  private headFree: number[] = [];
+  private cartTint = new THREE.Color(0xdfe4ea);
 
-  constructor(private sim: Sim, private frame: WorldFrame, opts: { gse: boolean }) {
+  constructor(
+    private sim: Sim,
+    private frame: WorldFrame,
+    opts: { gse: boolean; ramp: number; aprons: readonly { rings: number[][] }[]; paved: (x: number, z: number) => boolean },
+  ) {
     this.group.name = 'groundVehicles';
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.15 });
-    const caps: Record<string, number> = { tug: 0, cart: 0, belt: 0, fuel: 0, cater: 0, gpu: 0, ops: 8, suv: 10, limo: 3, arff: 4 };
+    const caps: Record<string, number> = { tug: 0, cart: 0, belt: 0, fuel: 0, cater: 0, gpu: 0, ops: 8, suv: 10, limo: 3, arff: 4, push: 0, van: 0, lav: 0 };
+    this.ramp = new RampTraffic(sim, { scale: opts.ramp, aprons: opts.aprons, paved: opts.paved });
+    const rn = this.ramp.max;
+    for (const k of ['tug', 'fuel', 'cater', 'belt', 'push', 'van', 'lav']) caps[k] += rn;
+    caps.cart += rn * 4;
     if (opts.gse) {
       for (const st of sim.model.stands) {
         if (st.kind !== 'gate') continue;
@@ -134,10 +157,12 @@ export class GroundVehicles {
     for (const k of Object.keys(MODELS) as Kind[]) add(k, MODELS[k](), caps[k]);
     add('conveyor', conveyorGeo(), caps.belt);
     add('caterBox', caterBoxGeo(), caps.cater);
-    for (let i = 0; i < 160; i++) {
+    for (let i = 0; i < 160 + rn; i++) {
       this.lights.add(0, -1e5, 0, [0, 0, 0], 0, LightKind.wigwag, Math.random(), 0);
       this.lightFree.push(i);
     }
+    // headlights for the ramp traffic after dark
+    for (let i = 0; i < rn; i++) this.headFree.push(this.lights.add(0, -1e5, 0, [0, 0, 0], 0, LightKind.steady, 0, 0));
     this.lights.build();
     this.group.add(this.lights.points);
     this.planMotorcade();
@@ -225,6 +250,7 @@ export class GroundVehicles {
       this.extra.push(v);
     }
     this.stepArff(t);
+    this.ramp.update(simDt);
     this.draw(night, camera, viewportH);
   }
 
@@ -397,14 +423,14 @@ export class GroundVehicles {
       counts.set(k, i + 1);
     };
     const usedLights: number[] = [];
-    const light = (x: number, y: number, z: number, col: [number, number, number], kind: number, phase: number) => {
+    const light = (x: number, y: number, z: number, col: [number, number, number], kind: number, phase: number, size = 0.5, day = kind === LightKind.wigwag ? 0.5 : 0.05) => {
       const i = this.lightFree[usedLights.length];
       if (i === undefined) return;
       usedLights.push(i);
       this.lights.setPos(i, x, y, z);
       this.lights.setColor(i, col[0], col[1], col[2]);
-      this.lights.setSize(i, 0.5);
-      this.lights.setDay(i, kind === LightKind.wigwag ? 0.5 : 0.05);
+      this.lights.setSize(i, size);
+      this.lights.setDay(i, day);
       void phase;
     };
     const all = (vs: Veh[], movingOnly: boolean) => {
@@ -433,6 +459,27 @@ export class GroundVehicles {
     all(this.extra, false);
     all(this.motorcade, false);
     all(this.arff, false);
+    // ramp traffic: beacons always turning, headlights after dark
+    let heads = 0;
+    for (const v of this.ramp.vehicles) {
+      const { x, z, h } = v.pose;
+      const y = this.frame.y(x, z, PAVE_LIFT);
+      put(v.kind, x, y, z, h, 0, v.tint);
+      const [hx, hz] = hv(h);
+      if (v.kind === 'belt') put('conveyor', x - hx * 3.0, y + 1.15, z - hz * 3.0, h, 0.08, null);
+      else if (v.kind === 'cater') put('caterBox', x + hx * 0.6, y + 1.0, z + hz * 0.6, h, 0, null);
+      for (const p of v.carts) put('cart', p.x, this.frame.y(p.x, p.z, PAVE_LIFT), p.z, p.h, 0, this.cartTint);
+      // a flashing amber dot is how the tower spots them in daylight
+      light(x, y + (BEACON_Y[v.kind] ?? 2.2), z, [1.9, 0.95, 0.1], LightKind.wigwag, 0, 0.65, 0.8);
+      if (night > 0.25 && heads < this.headFree.length) {
+        const i = this.headFree[heads++];
+        this.lights.setPos(i, x + hx * (v.half + 0.3), y + 0.9, z + hz * (v.half + 0.3));
+        this.lights.setColor(i, 1.5, 1.35, 1.1);
+        this.lights.setSize(i, 0.4);
+        this.lights.setDay(i, 0);
+      }
+    }
+    for (let j = heads; j < this.headFree.length; j++) this.lights.setSize(this.headFree[j], 0);
     for (const [k, im] of this.meshes) {
       im.count = counts.get(k) ?? 0;
       im.instanceMatrix.needsUpdate = true;

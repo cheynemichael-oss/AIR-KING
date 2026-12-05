@@ -90,6 +90,7 @@ export class World {
       stride: pipe.settings.terrainStride,
       anisotropy: pipe.maxAnisotropy,
       sink: this.layout.sinkFn(),
+      field: { polys: osm.aerodrome, mowDir: mowDirection(osm) },
     });
     pipe.world.add(this.terrain.group);
     this.frame = new WorldFrame(this.terrain.field, fieldElev, { x: t.x, z: t.z });
@@ -165,7 +166,13 @@ export class World {
     this.sim = sim;
     this.birds = new BirdRenderer(this.frame);
     this.pipe.world.add(this.birds.mesh);
-    this.vehicles = new GroundVehicles(sim, this.frame, { gse: this.quality !== 'low' });
+    const layout = this.layout;
+    this.vehicles = new GroundVehicles(sim, this.frame, {
+      gse: this.quality !== 'low',
+      ramp: this.quality === 'low' ? 0.55 : 1,
+      aprons: layout.aprons.filter((a) => !a.airside),
+      paved: (x, z) => layout.paved(x, z),
+    });
     this.pipe.world.add(this.vehicles.group);
     this.env.setWeather(sim.weather.state);
   }
@@ -249,4 +256,20 @@ export class World {
     this.trees?.dispose();
     this.pipe.dispose();
   }
+}
+
+/** Across the mowing stripes: perpendicular to the longest runway. */
+function mowDirection(osm: AirportBundle['osm']): [number, number] {
+  let best = 0;
+  let dir: [number, number] = [1, 0];
+  for (const r of osm.runways) {
+    const [a, b] = r.ends;
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const L = Math.hypot(dx, dz);
+    if (L > best) {
+      best = L;
+      dir = [-dz / L, dx / L];
+    }
+  }
+  return dir;
 }

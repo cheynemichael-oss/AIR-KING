@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { TerrainPatchData } from '../data/types';
+import type { PolyData, TerrainPatchData } from '../data/types';
 import type { Environment } from './environment';
 
 const EARTH_R = 6371000;
@@ -70,6 +70,8 @@ const terrainFrag = /* glsl */ `
   uniform float uNight;
   uniform float uWet;
   uniform float uDetail;
+  uniform sampler2D uField;
+  uniform vec2 uMowDir;
   varying vec2 vUv;
   varying vec3 vWorld;
   varying vec3 vN;
@@ -97,17 +99,73 @@ const terrainFrag = /* glsl */ `
     return normalize(vec3(-g.x, 1.0, -g.y));
   }
 
+  // one octave of ground texture with period L metres, faded to its mean
+  // once a pixel covers much of it so it never shimmers
+  float layer(vec2 p, float L, float mpp, float seed) {
+    float k = 1.0 - smoothstep(0.3 * L, 0.85 * L, mpp);
+    return (vnoise(p / L + seed) - 0.5) * k;
+  }
+
+  // The photo is 2 m a pixel, so up close its patches of lush and dry grass
+  // are soft smears that read as out of focus. Close in, keep the photo's
+  // colour but tone its smears down, and let crisp texture carry the look:
+  // patches with sharp edges, grain and tufts, and mowing stripes on the
+  // airfield. Farther out, where a pixel covers metres, the photo returns.
+  vec3 groundDetail(vec3 photo, vec3 mid, vec3 broad, float field, float wm, float dist) {
+    vec2 p = vWorld.xz;
+    // ground footprint of a pixel: the geometric mean keeps texture at
+    // grazing angles, where the long side alone would wash it out
+    float mpp = max(sqrt(length(dFdx(p)) * length(dFdy(p))) * 1.4, 1e-3);
+    // stripes fade by their own phase rate, so they stay crisp along the view
+    float ph = dot(p, uMowDir) * 0.4189;
+    float phw = fwidth(ph);
+    float nearK = 1.0 - smoothstep(400.0, 2600.0, dist);
+    if (nearK <= 0.0 || wm > 0.5) return photo;
+    // grass and soil have green above blue; concrete and asphalt are grey,
+    // lava near black
+    vec3 s = sqrt(max(photo, 0.0));
+    float luma = dot(s, vec3(0.299, 0.587, 0.114));
+    // (inside the airport fence, anything short of grey pavement is grass)
+    float green = mix(smoothstep(0.012, 0.05, s.g - s.b), smoothstep(-0.012, 0.02, s.g - s.b), field);
+    float grass = green * smoothstep(0.05, 0.14, luma) * (1.0 - wm);
+    float closeK = grass * nearK * (1.0 - smoothstep(1.5, 6.0, mpp));
+    // the photo's patches, toned down
+    float lb = max(dot(broad, vec3(0.3, 0.59, 0.11)), 1e-4);
+    float rel = dot(mid, vec3(0.3, 0.59, 0.11)) / lb - 1.0;
+    vec3 calm = broad * (vec3(1.0) + clamp(rel, -0.5, 0.5) * 0.2 * vec3(1.1, 1.0, 1.15));
+    vec3 base = mix(photo, calm, closeK);
+    // crisp lush and dry patches of its own
+    vec2 q = p / 14.0;
+    q += vec2(vnoise(q * 0.6 + 3.0), vnoise(q * 0.6 + 9.0)) * 1.2;
+    float pn = vnoise(q) * 0.6 + vnoise(q * 2.5 + 1.7) * 0.4;
+    float e = max(0.025, mpp * 0.1);
+    float lush = smoothstep(0.56 - e, 0.56 + e, pn);
+    float dry = smoothstep(0.32 + e, 0.32 - e, pn);
+    base *= mix(vec3(1.0), vec3(1.0) + vec3(-0.17, -0.07, -0.15) * lush + vec3(0.06, 0.04, -0.07) * dry, closeK);
+    // grain and tufts
+    float d = layer(p, 0.5, mpp, 0.0) + layer(p, 1.4, mpp, 7.3) * 0.85 + layer(p, 3.8, mpp, 3.1) * 0.5;
+    vec3 col = base * (1.0 + d * mix(0.26, 0.42, grass) * nearK);
+    // mowing stripes on the airfield, parallel to the main runway
+    float st = smoothstep(-0.3, 0.3, sin(ph));
+    float sk = (1.0 - smoothstep(0.8, 2.5, phw)) * grass * field * nearK;
+    col *= 1.0 + (st - 0.5) * 0.24 * sk;
+    return col;
+  }
+
   void main() {
     #include <logdepthbuf_fragment>
     vec3 albedo = texture2D(uOrtho, vUv).rgb;
+    // the photo softened (~4 m) and broad (~90 m), and the airfield mask, fetched out
+    // here where every pixel takes the same path
+    vec3 mid = texture2D(uOrtho, vUv, 1.0).rgb;
+    vec3 broad = texture2D(uOrtho, vUv, 5.5).rgb;
+    float field = texture2D(uField, vUv).r;
     float wm = texture2D(uWaterMask, vUv).r;
     vec3 N = normalize(vN);
     vec3 V = normalize(cameraPosition - vWorld);
     float dist = length(cameraPosition - vWorld);
 
-    // detail noise to break up the imagery up close
-    float dn = vnoise(vWorld.xz * 0.35) * 0.6 + vnoise(vWorld.xz * 1.7) * 0.4;
-    albedo *= mix(1.0, 0.86 + dn * 0.28, uDetail * (1.0 - smoothstep(200.0, 1500.0, dist)));
+    if (uDetail > 0.5) albedo = groundDetail(albedo, mid, broad, field, wm, dist);
 
     // relief shading relative to flat ground (imagery already contains real lighting)
     float flatL = max(uSunDir.y, 0.0) + 0.3;
@@ -164,6 +222,37 @@ const terrainFrag = /* glsl */ `
   }
 `;
 
+/** Inside the airport boundary (white) over the inner patch, as a texture. */
+function fieldMask(polys: PolyData[], half: number): THREE.Texture | null {
+  if (!polys.length) return null;
+  const S = 1024;
+  const c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d');
+  if (!g) return null;
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, S, S);
+  g.fillStyle = '#fff';
+  const k = S / (2 * half);
+  for (const poly of polys) {
+    g.beginPath();
+    for (const ring of [poly.o, ...(poly.h ?? [])]) {
+      for (let i = 0; i + 1 < ring.length; i += 2) {
+        const x = (ring[i] + half) * k, y = (ring[i + 1] + half) * k;
+        if (i === 0) g.moveTo(x, y);
+        else g.lineTo(x, y);
+      }
+      g.closePath();
+    }
+    g.fill('evenodd');
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.flipY = false;
+  t.colorSpace = THREE.NoColorSpace;
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  return t;
+}
+
 export interface TerrainOptions {
   fieldElev: number; // metres MSL of the airfield (world y = 0)
   viewer: { x: number; z: number }; // tower position for curvature
@@ -171,6 +260,8 @@ export interface TerrainOptions {
   /** returns how far to sink the terrain at a point (under airport pavement) */
   sink?: (x: number, z: number) => number;
   anisotropy: number;
+  /** the airport boundary, mown in stripes parallel to the main runway */
+  field?: { polys: PolyData[]; mowDir: [number, number] };
 }
 
 export class Terrain {
@@ -180,6 +271,10 @@ export class Terrain {
 
   constructor(patches: TerrainPatchData[], env: Environment, opts: TerrainOptions) {
     this.field = new HeightField(patches);
+    const blank = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+    blank.needsUpdate = true;
+    const fieldTex = opts.field && patches[0] ? fieldMask(opts.field.polys, patches[0].half) : null;
+    const mow = new THREE.Vector2(...(opts.field?.mowDir ?? [1, 0]));
     patches.forEach((p, idx) => {
       const inner = idx > 0 ? patches[idx - 1] : null;
       const geo = this.buildGeometry(p, inner, opts);
@@ -191,6 +286,8 @@ export class Terrain {
           uOrtho: { value: ortho },
           uWaterMask: { value: water },
           uDetail: { value: idx === 0 ? 1 : 0 },
+          uField: { value: idx === 0 && fieldTex ? fieldTex : blank },
+          uMowDir: { value: mow },
           uSunDir: env.uniforms.uSunDir,
           uSunColor: env.uniforms.uSunColor,
           uSkyColor: env.uniforms.uSkyColor,
@@ -338,6 +435,7 @@ export class Terrain {
     for (const m of this.materials) {
       (m.uniforms.uOrtho.value as THREE.Texture).dispose();
       (m.uniforms.uWaterMask.value as THREE.Texture).dispose();
+      (m.uniforms.uField.value as THREE.Texture).dispose();
       m.dispose();
     }
   }

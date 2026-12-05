@@ -184,7 +184,7 @@ export function buildAirfieldLights(model: AirportModel, cfg: AirportConfig, fra
       for (const side of [-1, 1]) {
         const ex = s.ax + ux * t - uz * side * (s.w / 2 + 1), ez = s.az + uz * t + ux * side * (s.w / 2 + 1);
         const ox = s.ax + ux * t - uz * side * (s.w / 2 + 4), oz = s.az + uz * t + ux * side * (s.w / 2 + 4);
-        if (layout.paved(ox, oz) || onRunway(ex, ez, 8)) continue;
+        if (layout.core(ox, oz) || onRunway(ex, ez, 8)) continue;
         add(ex, ez, 0.35, LIGHT.blue, 0.6, 0, 0, 0.04);
       }
     }

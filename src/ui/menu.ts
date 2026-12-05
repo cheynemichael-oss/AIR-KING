@@ -8,6 +8,7 @@ import type { Pos } from '../sim/sim';
 import type { VipBrief } from '../sim/vip';
 import { ICON } from './hud';
 import { POS_COLOR, escapeHtml, zuluText } from './format';
+import { framedGyroNote, inFrame, openOutLink } from './standalone';
 
 const LEVEL: Record<Difficulty, { label: string; color: string }> = {
   easy: { label: 'EASY', color: '#3ddc84' },
@@ -165,7 +166,7 @@ export function titleScreen(settings: Omit<GameSettings, 'seed'>, best: Best, on
       <div class="options">
         <div class="opt"><label>Graphics</label>${seg('quality', [{ v: 'low', label: 'Low' }, { v: 'medium', label: 'Medium' }, { v: 'high', label: 'High' }, { v: 'ultra', label: 'Ultra' }], s.quality)}</div>
         <div class="opt"><label>Swipe to look</label>${seg('invertLook', [{ v: 'off', label: 'Standard' }, { v: 'on', label: 'Inverted' }], s.invertLook ? 'on' : 'off')}<small>Standard drags the view with your finger. Inverted turns the way you swipe.</small></div>
-        ${gyro?.supported ? `<div class="opt"><label>Gyro look</label>${seg('gyro', [{ v: 'off', label: 'Off' }, { v: 'on', label: 'On' }], s.gyro ? 'on' : 'off')}<small class="gyro-note">${GYRO_HINT}</small></div>` : ''}
+        ${!gyro?.supported ? '' : inFrame() ? `<div class="opt"><label>Gyro look</label>${openOutLink(ICON.gyro)}<small>${escapeHtml(framedGyroNote())}</small></div>` : `<div class="opt"><label>Gyro look</label>${seg('gyro', [{ v: 'off', label: 'Off' }, { v: 'on', label: 'On' }], s.gyro ? 'on' : 'off')}<small class="gyro-note">${GYRO_HINT}</small></div>`}
         <div class="opt"><label>Taxi routes</label>${seg('taxiPaths', [{ v: 'off', label: 'Off' }, { v: 'selected', label: 'Selected' }, { v: 'all', label: 'All' }], s.taxiPaths)}<small>Paints each taxiing aircraft's cleared route on the pavement, once its wheels are down.</small></div>
         <div class="opt"><label>Gate labels</label>${seg('gateLabels', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Off' }], s.gateLabels ? 'on' : 'off')}</div>
       </div>
@@ -347,7 +348,7 @@ export function pauseScreen(s: GameSettings, h: PauseHandlers): HTMLElement {
         <div class="row"><span>Radio voices</span>${seg('voice', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Off' }], s.voice ? 'on' : 'off')}</div>
         <div class="row"><span>Aircraft tags</span>${seg('labels', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Off' }], s.labels ? 'on' : 'off')}</div>
         <div class="row"><span>Swipe to look</span>${seg('invertLook', [{ v: 'off', label: 'Standard' }, { v: 'on', label: 'Inverted' }], s.invertLook ? 'on' : 'off')}</div>
-        ${h.gyro?.supported ? `<div class="row"><span>Gyro look</span>${seg('gyro', [{ v: 'off', label: 'Off' }, { v: 'on', label: 'On' }], s.gyro ? 'on' : 'off')}</div><p class="gyro-note"></p>` : ''}
+        ${!h.gyro?.supported ? '' : inFrame() ? `<div class="row"><span>Gyro look</span>${openOutLink()}</div><p class="gyro-note">${escapeHtml(framedGyroNote())}</p>` : `<div class="row"><span>Gyro look</span>${seg('gyro', [{ v: 'off', label: 'Off' }, { v: 'on', label: 'On' }], s.gyro ? 'on' : 'off')}</div><p class="gyro-note"></p>`}
         <div class="row"><span>Taxi routes</span>${seg('taxiPaths', [{ v: 'off', label: 'Off' }, { v: 'selected', label: 'Selected' }, { v: 'all', label: 'All' }], s.taxiPaths)}</div>
         <div class="row"><span>Gate labels</span>${seg('gateLabels', [{ v: 'on', label: 'On' }, { v: 'off', label: 'Off' }], s.gateLabels ? 'on' : 'off')}</div>
       </div>

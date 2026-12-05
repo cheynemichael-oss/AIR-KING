@@ -14,6 +14,7 @@ import { ConsoleScreens, type ScreenName } from './ui/screens';
 import { Hud } from './ui/hud';
 import { Radio, type CabAudio } from './ui/audio';
 import type { GyroLook } from './ui/gyro';
+import { framedGyroNote, inFrame } from './ui/standalone';
 import type { LookMode } from './ui/look';
 import { clamp, dist } from './core/math';
 
@@ -215,7 +216,8 @@ export class Game {
       speed: this.speed,
       voice: this.radio.enabled,
       labels: this.settings.labels,
-      gyro: this.gyro.supported ? this.gyro.state : null,
+      // inside an app viewer the sensors are off limits: no dead button
+      gyro: this.gyro.supported && (this.gyro.state === 'on' || !inFrame()) ? this.gyro.state : null,
       clockMs: this.world.clockMs,
       binoculars: look.binoculars,
       camera: this.world.pipe.worldCam,
@@ -436,15 +438,7 @@ function frameYield() {
 
 /** Why gyro look could not start, in the player's terms. */
 export function gyroRefusal(r: 'denied' | 'unavailable' | 'on'): string {
-  if (inFrame()) return 'Motion sensors are blocked while the game runs inside another page. Open the game on its own page to use gyro look.';
+  if (inFrame()) return framedGyroNote();
   if (r === 'denied') return 'Motion access was not allowed. You can allow it for this site in your browser settings.';
   return 'This device\u2019s motion sensors are not available.';
-}
-
-function inFrame() {
-  try {
-    return window.self !== window.top;
-  } catch {
-    return true;
-  }
 }

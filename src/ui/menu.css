@@ -665,3 +665,37 @@
   color: #b9f5d3;
   font-size: 14px;
 }
+
+/* gyro look inside an app viewer: a way out to the game's own page */
+.open-out {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(242, 177, 52, 0.45);
+  background: rgba(242, 177, 52, 0.12);
+  color: #f2b134;
+  font-weight: 700;
+  font-size: 15px;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.open-out:active {
+  background: rgba(242, 177, 52, 0.22);
+}
+.open-out svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+.open-out::after {
+  content: '\2197';
+  font-weight: 400;
+}
+.pause-list .open-out {
+  min-width: 170px;
+  min-height: 40px;
+}

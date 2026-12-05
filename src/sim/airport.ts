@@ -431,8 +431,12 @@ export class AirportModel {
       return found ? [nx, nz] : null;
     };
     const gates = osm.gates.filter((g) => g.ref);
+    const inApron = (x: number, z: number) => osm.aprons.some((a) => insideRing(x, z, a.o) && !a.h.some((h) => insideRing(x, z, h)));
     for (const g of gates) {
       let n = facadeNormal(g.x, g.z);
+      // a stand opens onto the apron: if the wall found faces the other way
+      // (a kiosk out on the ramp, say), the gate is on its far side
+      if (n && osm.aprons.length && !inApron(g.x + n[0] * 35, g.z + n[1] * 35) && inApron(g.x - n[0] * 35, g.z - n[1] * 35)) n = [-n[0], -n[1]];
       const near = this.nearestEdgePoint(g.x, g.z, taxiFilter, 400);
       if (!near) continue;
       if (!n) {

@@ -30,9 +30,14 @@ export class GridMask {
   }
 
   get(x: number, z: number) {
+    return this.val(x, z) !== 0;
+  }
+
+  /** The value stored for the cell under (x,z): 0 outside. */
+  val(x: number, z: number) {
     const i = this.ci(x), j = this.ci(z);
-    if (i < 0 || j < 0 || i >= this.n || j >= this.n) return false;
-    return this.data[j * this.n + i] !== 0;
+    if (i < 0 || j < 0 || i >= this.n || j >= this.n) return 0;
+    return this.data[j * this.n + i];
   }
 
   fillCapsule(ax: number, az: number, bx: number, bz: number, r: number) {
@@ -55,7 +60,7 @@ export class GridMask {
   }
 
   /** Even-odd scanline fill of one or more rings (flat x,z arrays). */
-  fillPolygon(rings: ArrayLike<number>[]) {
+  fillPolygon(rings: ArrayLike<number>[], v = 1) {
     const n = this.n, c = this.cell, h = this.half;
     let zmin = Infinity, zmax = -Infinity;
     for (const r of rings) for (let k = 1; k < r.length; k += 2) (zmin = Math.min(zmin, r[k])), (zmax = Math.max(zmax, r[k]));
@@ -74,7 +79,7 @@ export class GridMask {
       xs.sort((p, q) => p - q);
       for (let k = 0; k + 1 < xs.length; k += 2) {
         const i0 = Math.max(0, Math.ceil((xs[k] + h) / c - 0.5)), i1 = Math.min(n - 1, Math.floor((xs[k + 1] + h) / c - 0.5));
-        for (let i = i0; i <= i1; i++) this.data[j * n + i] = 1;
+        for (let i = i0; i <= i1; i++) this.data[j * n + i] = v;
       }
     }
   }
@@ -234,7 +239,11 @@ export class PavementLayout {
   readonly mask = new GridMask();
   readonly segs: PaveSeg[] = [];
   readonly fillets: Fillet[] = [];
-  readonly aprons: { rings: number[][] }[] = [];
+  /**
+   * Apron polygons. `airside` marks a map polygon that outlines the whole
+   * paved airside, runway and taxiways included, with the grass cut out.
+   */
+  readonly aprons: { rings: number[][]; airside?: boolean }[] = [];
   readonly apronPoles: { x: number; z: number }[] = [];
   readonly nodeW = new Map<number, number>();
 
@@ -295,7 +304,10 @@ export class PavementLayout {
     }
 
     // Some map polygons tagged as apron actually outline the whole airside
-    // paved area, runway included. A real apron never contains a runway.
+    // paved area, runway included. A real apron never contains a runway, but
+    // with the grass between cut out as holes such an outline is still the
+    // best map of the pavement (Kona's main ramp exists only in one), so it
+    // stays as pavement under the runway and taxiways, just not as a ramp.
     const inRing = (r: number[], x: number, z: number) => {
       let inside = false;
       for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
@@ -313,15 +325,26 @@ export class PavementLayout {
         }
         return hit / (n + 1) > 0.2;
       });
+    const ringArea = (r: number[]) => {
+      let A = 0;
+      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) A += r[j] * r[i + 1] - r[i] * r[j + 1];
+      return Math.abs(A) / 2;
+    };
     for (const a of osm.aprons) {
       const rings = [a.o, ...a.h];
-      if (coversRunway(rings)) continue;
-      this.aprons.push({ rings });
+      if (!coversRunway(rings)) {
+        this.aprons.push({ rings });
+        continue;
+      }
+      // an outline with no grass cut out of it would pave the whole field
+      const grass = a.h.reduce((t, h) => t + ringArea(h), 0);
+      if (grass > ringArea(a.o) * 0.25) this.aprons.push({ rings, airside: true });
     }
     this.placeApronPoles();
 
-    // ---- raster
+    // ---- raster (airside outlines first, as 2s, so `core()` can tell them apart)
     const m = this.mask;
+    for (const a of this.aprons) if (a.airside) m.fillPolygon(a.rings, 2);
     for (const r of model.runways) {
       const sh = r.width >= 40 ? 7.5 : 3;
       const hw = r.width / 2 + sh;
@@ -334,7 +357,7 @@ export class PavementLayout {
       const ring = [f.cx, f.cz, ...f.pts];
       m.fillPolygon([ring]);
     }
-    for (const a of this.aprons) m.fillPolygon(a.rings);
+    for (const a of this.aprons) if (!a.airside) m.fillPolygon(a.rings);
   }
 
   private fillet(nx: number, nz: number, b1: Branch, b2: Branch, alpha: number): Fillet | null {
@@ -371,6 +394,7 @@ export class PavementLayout {
     // (none right in front of the tower cab glass)
     const tw = this.osm.tower;
     for (const a of this.aprons) {
+      if (a.airside) continue;
       const r = a.rings[0];
       let area = 0;
       for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) area += r[j] * r[i + 1] - r[i] * r[j + 1];
@@ -405,6 +429,11 @@ export class PavementLayout {
   /** Is (x,z) on pavement (taxiway, apron, runway)? */
   paved(x: number, z: number) {
     return this.mask.get(x, z);
+  }
+
+  /** On a runway, taxiway or ramp proper (not just inside an airside outline)? */
+  core(x: number, z: number) {
+    return this.mask.val(x, z) === 1;
   }
 }
 
